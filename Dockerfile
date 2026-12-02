@@ -1,4 +1,10 @@
-# syntax = docker/dockerfile:1-experimental
+# syntax = docker/dockerfile:1-experimental@sha256:600e5c62eedff338b3f7a0850beb7c05866e0ef27b2d2e8c02aa468e78496ff5
+
+# THE FRONTEND IS PINNED BY DIGEST for the same reason as the base image below:
+# it turns this file into the build graph, so a re-pointed tag could change the
+# image digest from identical source. The digest is what `1-experimental`
+# resolved to on 2026-12-02 (frontend 1.2.1), so pinning it changes nothing
+# today. Refresh it deliberately, as a reviewable commit.
 
 # --platform=$BUILDPLATFORM pins the builder to the NATIVE runner arch so the Go
 # toolchain runs un-emulated and cross-compiles to the target (see the build RUN
