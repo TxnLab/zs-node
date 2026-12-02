@@ -56,7 +56,7 @@ covers everything you need.
 Enable confidential mode if **any** of the following is true:
 
 - You want to advertise to clients that prompts and responses are
-  cryptographically inaccessible to you, the operator. (Standard hayai
+  cryptographically inaccessible to you, the operator. (Standard ZeroSignal
   protects the wire but trusts the operator with post-decrypt plaintext;
   see [SPEC.md §8](https://github.com/TxnLab/zerosignal/blob/main/SPEC.md).)
 - You serve workloads under a regulatory regime (HIPAA, GDPR, financial
@@ -172,7 +172,7 @@ Either of:
 | **Intel TDX** | Sapphire Rapids (4th-gen Xeon) or newer | Most cloud confidential offerings (Azure NCC, GCP CC, Alibaba ECS Bare Metal) target TDX. |
 | **AMD SEV-SNP** | EPYC Genoa (Zen 4) or Milan (Zen 3) | More common for self-hosted bare-metal CC. |
 
-Earlier generations (Intel SGX, AMD SEV-ES) do **not** satisfy hayai's
+Earlier generations (Intel SGX, AMD SEV-ES) do **not** satisfy ZeroSignal's
 TEE mode — the threat model requires whole-VM memory encryption and
 attested measurement of the entire OS image, not just an enclave.
 
@@ -241,7 +241,7 @@ sections.
 tee:
   # mode: which confidential-computing platform this node is running on.
   # Values:
-  #   none           - default; standard hayai trust model. Not TEE.
+  #   none           - default; standard ZeroSignal trust model. Not TEE.
   #   stub           - dev only; produces a deterministic, well-formed-but-
   #                    untrusted evidence bundle. Useful for exercising the
   #                    pipeline (config gate, /v1/zs/attestation handler,
@@ -1091,7 +1091,7 @@ tee:
   mode: stub
   attestation:
     refresh_interval: 1m
-    evidence_cache_path: /tmp/hayai-tee-stub.json
+    evidence_cache_path: /tmp/zs-tee-stub.json
 ```
 
 The shorter `refresh_interval` lets you watch the refresh loop tick
@@ -1905,7 +1905,7 @@ image from this `Dockerfile`:
 # digest that Phala burns into the TDX measurement.
 ARG LLAMA_TAG=b5200
 
-FROM ghcr.io/txnlab/zs-node@sha256:<HAYAI_DIGEST> AS hayai
+FROM ghcr.io/txnlab/zs-node@sha256:<ZS_NODE_DIGEST> AS zsnode
 
 FROM nvidia/cuda:12.4-runtime-ubuntu22.04
 ARG LLAMA_TAG
@@ -1918,8 +1918,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     cp /tmp/llama/build/bin/lib*.so /usr/local/lib/ && \
     ldconfig && rm -rf /tmp/llama /tmp/llama.zip && \
     apt-get purge -y curl unzip && apt-get autoremove -y
-COPY --from=hayai /app/zs-node /app/zs-node
-COPY --from=hayai /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=zsnode /app/zs-node /app/zs-node
+COPY --from=zsnode /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 EXPOSE 9090
 ENTRYPOINT ["/app/zs-node"]
 ```
@@ -1974,13 +1974,13 @@ services:
       - NODE_TEE_ATTESTATION_EVIDENCE_CACHE_PATH=/data/attestation/last.json
     volumes:
       - ./config.yaml:/config/config.yaml:ro
-      - hayai-data:/data
+      - zs-node-data:/data
       - models:/models
     ports:
       - "9090:9090"
 
 volumes:
-  hayai-data: {}
+  zs-node-data: {}
   models: {}
 ```
 
@@ -2089,7 +2089,7 @@ CVM](#verifying-a-deployment-from-outside-the-cvm) checklist.
 
 For ongoing dstack/Phala work, follow
 [private-ml-sdk](https://github.com/Phala-Network/private-ml-sdk),
-which is the open-source reference implementation hayai's confidential
+which is the open-source reference implementation ZeroSignal's confidential
 mode is closely modeled on.
 
 #### vLLM as a sidecar in the same CVM
@@ -2204,7 +2204,7 @@ services:
       - NODE_TEE_ATTESTATION_EVIDENCE_CACHE_PATH=/data/attestation/last.json
     volumes:
       - ./config.yaml:/config/config.yaml:ro
-      - hayai-data:/data
+      - zs-node-data:/data
 
   # The namespace holder. Owns nothing else and does nothing else; it exists so
   # that neither service that CAN crash owns the namespace both depend on.
@@ -2245,7 +2245,7 @@ services:
       - models:/models
 
 volumes:
-  hayai-data: {}
+  zs-node-data: {}
   models: {}
 ```
 
@@ -2312,7 +2312,7 @@ deterministically — `latest` is **not** safe in TEE mode because the
 image's measurement is what gets attested.
 
 ```bash
-RG=hayai-tee
+RG=zs-node-tee
 LOCATION=eastus2
 NAME=zs-node-01
 az group create -n "$RG" -l "$LOCATION"
@@ -2330,14 +2330,14 @@ az vm create \
   --enable-secure-boot true \
   --enable-vtpm true \
   --os-disk-security-encryption-type DiskWithVMGuestState \
-  --admin-username hayai \
+  --admin-username zsnode \
   --generate-ssh-keys
 ```
 
 The `--security-type ConfidentialVM` + `--os-disk-security-encryption-type
 DiskWithVMGuestState` flags are what give you TDX-attested measurement
 of the OS disk. Without them you have a standard NCC VM that runs H100
-in CC mode but does not satisfy hayai's CPU TEE requirement (the host
+in CC mode but does not satisfy ZeroSignal's CPU TEE requirement (the host
 operator can still read CVM memory).
 
 **2. Verify TDX + GPU CC at boot.** SSH in and confirm:
@@ -2384,7 +2384,7 @@ Azure-specific notes:
 - AKS confidential pools support the same SKU with the
   [`AzureKubernetesService.UseTDX`](https://learn.microsoft.com/en-us/azure/aks/confidential-containers-overview)
   feature flag — pod measurement replaces VM measurement, but the
-  hayai-side config is unchanged.
+  node's config is unchanged.
 - Egress to NRAS (`nras.attestation.nvidia.com`) is required for the
   EAT verification step; if your VNet has restrictive NSGs, allow
   outbound 443 to NVIDIA.
@@ -2414,7 +2414,7 @@ Once the node is up, run this checklist from a workstation that is
 sees — if any of these steps surface inconsistent data, the operator
 cannot serve TEE-required traffic until it's fixed.
 
-The checklist also doubles as the manual smoke test the hayai team
+The checklist also doubles as the manual smoke test the ZeroSignal team
 runs against new node releases.
 
 ```bash
@@ -2492,7 +2492,7 @@ node's bundle generator has a bug — file an issue against
 
 **5. Proxy verifier accepts the operator.**
 
-Spin up a hayai proxy pointed at the same operator registry. Watch
+Spin up a zs-proxy pointed at the same operator registry. Watch
 the proxy logs for the per-operator probe:
 
 ```bash

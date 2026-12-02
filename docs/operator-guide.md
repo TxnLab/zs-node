@@ -170,7 +170,7 @@ provider you name.
 | Backend on this box (vLLM, SGLang, Ollama) | `openai_passthrough` with a **local** `base_url` | The node's 2 GB plus the backend's weights + KV cache (below). |
 | Backend on this box, node-supervised | `local` (llama.cpp), or `llamacpp` / `lmstudio` / `kronk` at a sibling process | Same, plus the node derives the backend's concurrency flags. |
 | Image generation | `image_llm.provider: comfyui` | Its own VRAM, on top of any text model. |
-| Relay-only | `hayai.relay_only: true` | 1 vCPU, 256 MB. No models, tools, or settlement. |
+| Relay-only | `zs.relay_only: true` | 1 vCPU, 256 MB. No models, tools, or settlement. |
 
 **`openai_passthrough` appears on both sides of that table, and it is the most
 common way to run your own GPU.** vLLM and SGLang speak the OpenAI API, so a node
