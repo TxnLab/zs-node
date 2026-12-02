@@ -123,7 +123,7 @@ jobs:
       # branch of the same name can't stand in for the tag: actions/checkout
       # resolves a bare name to a branch first. A tag that does not exist fails
       # here, loudly, instead of producing a plausible wrong value.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
@@ -220,7 +220,7 @@ jobs:
       # one reviewed at this tag rather than whatever is on the branch a
       # dispatch happened to run from.
       - name: Checkout zs-node (for the tool)
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag }}
           path: _node
@@ -246,7 +246,7 @@ jobs:
       # left in .git/config: the App token is minted only after the tool and
       # the target's generator have run, and only the push step receives it.
       - name: Checkout ${{ matrix.repo }}
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ matrix.repo }}
           ref: ${{ env.BASE_BRANCH }}
