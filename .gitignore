@@ -1,0 +1,107 @@
+/*.key
+/*.yaml
+# A Solana signing key made where LOCALNET.md says (solana-keygen -o node.json),
+# and the settlement ledgers zs-node init names after each config.
+/node.json
+/*.db
+/*.db-shm
+/*.db-wal
+# ...but the goreleaser config is source, not a secret/local config — the broad
+# /*.yaml above would otherwise swallow it and a real release would ship without it.
+!/.goreleaser.yaml
+/.idea/
+/llamastub
+# `go build ./...` writes an executable per main package into the working
+# directory, so adding cmd/release-allowlist added a binary that lands at the
+# repo root. Untracked there, it dirties the tree — and .git rides the Docker
+# build context, so every rebuilt binary would stamp itself `-dirty`.
+/release-allowlist
+/webread-compare
+/out
+/zs-node
+/data
+/dist
+# Per-release notes drafted by `make release-notes`, edited, then published as
+# the GitHub release body via `make release`. Ephemeral — write it fresh each
+# release so stale notes are never re-published.
+/RELEASE_NOTES.md
+
+# Credentials file written by google-github-actions/auth in CI
+gha-creds-*.json
+
+# Repo-local release env, sourced by `make release` if present (Discord webhook
+# creds, etc.). Keeps secrets scoped to this repo instead of a machine-wide shell
+# profile. Never committed.
+/.env.release
+
+# misc env files that might appear
+.env.*
+
+# Deploy env for the Phala probe, written by `internal/tee/dstackprobe.sh envfile`
+# and read back by `create`. It pins one developer's pushed image digest and the
+# per-run canary the env-disclosure check greps for — both are per-run values, and
+# a committed canary is one the probe can no longer prove was not already public.
+/.dstackprobe.env
+# …and the temp file the same function writes it through. Now load-bearing
+# rather than tidiness: since the GPU run the env file can carry KRONK_HF_TOKEN,
+# so an interrupted `envfile` leaves a real secret on disk under a name the
+# pattern above does not match.
+/.dstackprobe.env.tmp
+
+# Per-run output of `internal/tee/dstackprobe.sh stability` — one deployment's
+# app_id / hostname / compose_hash before and after an in-place update. Evidence
+# for a question already settled (the URL holds while the measurement moves), and
+# scoped to one throwaway CVM, so it is scratch rather than a fixture. The
+# committed fixtures are internal/tee/testdata/.
+/testdata/ds_stability/
+
+# Same shape, same reasoning, for `dstackprobe.sh env-stability` (check 15):
+# three snapshots of one throwaway CVM's app_id / vm_uuid / gateway hostname /
+# mr_aggregated. They are inputs to a write-up, not fixtures to commit.
+/testdata/ds_env_stability/
+
+# `dstackprobe.sh measure` / `matrix`: one directory per boot-chain capture. Each
+# holds a quote and /Info carrying that CVM's app_id, instance_id and device_id.
+# They are inputs to a write-up, not fixtures to commit.
+/testdata/ds_measurements/
+# The per-row env files `matrix` writes, for the reason /.dstackprobe.env is
+# ignored. Deleted after each row, but an interrupted run leaves one behind.
+/.dstackprobe-*.env
+
+# One dstack deployment's instance files. The `.example` twins ARE committed —
+# they are the measured artifact and have to be reviewable — but every value an
+# operator fills in is theirs alone: config.yaml carries an on-chain identity,
+# .env.secrets the provider key and signing mnemonic, and docker-compose.yaml
+# an image digest that is per-deployment by construction (each operator bakes
+# their own config, so each gets a distinct digest and compose_hash).
+#
+# The compose belongs here for a second reason the other two don't have. It is
+# tracked-file-shaped — it looks like a template you would commit — and .git
+# rides the Docker build context so the version stamp can read it, so carrying
+# a live digest in a TRACKED file stamps every rebuilt binary `-dirty`. That is
+# the regression TestDockerignoreExcludesNoTrackedFile exists to catch from the
+# other direction. Note the /*.yaml rule at the top of this file is
+# root-anchored and does not reach here.
+/deploy/dstack/config.yaml
+/deploy/dstack/docker-compose.yaml
+# Same rule for the sealed_local / GPU sibling, for both reasons above: it
+# carries an on-chain identity and two per-deployment image digests, and it is
+# tracked-file-shaped enough that committing it would stamp every rebuilt
+# binary `-dirty`. Only the .example is tracked.
+/deploy/dstack/docker-compose.gpu.yaml
+# `zs-node tee compose --force` writes a timestamped backup beside the file.
+#
+# UNANCHORED, because `-o` defaults to a CWD-relative `docker-compose.yaml` —
+# so the backup lands wherever the operator ran the command, most often the
+# repository root rather than deploy/dstack/. The `/*.yaml` rule at the top
+# does not reach a `.bak` suffix, so an anchored rule here left the root case
+# untracked: a dirty tree, hence a permanently `-dirty` version stamp, and a
+# file inside the Docker build context.
+*.yaml.bak*
+/deploy/dstack/.env.secrets
+
+# webread-compare (cmd/webread-compare) writes per-URL renderings as
+# <slug>.ours.md / <slug>.theirs.md. Pointing its -out at the repo root drops
+# fetched third-party page content here; never commit it.
+*.ours.md
+*.theirs.md

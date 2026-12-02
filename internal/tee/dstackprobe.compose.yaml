@@ -1,0 +1,110 @@
+# Compose for the Phala / dstack probe.
+#
+# THIS FILE IS THE MEASURED ARTIFACT. dstack wraps it into app-compose.json and
+# extends the hash of that into RTMR3, so every byte here is part of the
+# workload identity a payer would verify. That is the whole reason the probe can
+# check compose_hash at all — and the reason a real node deployment must put its
+# config here (or in the image) rather than on a runtime mount the operator can
+# swap after attestation.
+#
+# Deployed by dstackprobe.sh.
+
+services:
+  dstackprobe:
+    # Pinned by digest at deploy time by dstackprobe.sh — a floating tag would
+    # make compose_hash move under us and defeat check 2.
+    image: ${PROBE_IMAGE}
+
+    # WITHOUT THIS THE PROBE ANSWERS NOTHING. dstack does not inject the
+    # guest-agent socket automatically; every attestation call in the probe goes
+    # through it, and its absence is the single most likely first-run failure.
+    # TestDS_SocketAndVersion fails with this exact hint.
+    volumes:
+      - /var/run/dstack.sock:/var/run/dstack.sock
+      - probe-state:/data
+
+    ports:
+      - "9090:9090"
+
+    # Check 9. This is the number the whole platform comparison turns on. On
+    # Confidential Space the SIGTERM→SIGKILL window is a hard platform-imposed
+    # ~120s that forces the node's 350s drain default down to ~110s and caps the
+    # longest safely-servable response at ~85s. Here the workload is plain
+    # docker compose, so the window SHOULD be whatever this says. 400s is set
+    # deliberately ABOVE the node's 350s default so that a match proves the
+    # operator controls it, rather than merely proving the default happens to
+    # fit. If the probe is killed well before 400s, something above compose is
+    # enforcing a shorter deadline and that is the real constraint.
+    stop_grace_period: 400s
+
+    environment:
+      # Check 3, the attested-passthrough blocker. A long random value injected
+      # at deploy time — NOT baked into the image, because the image digest is
+      # itself one of the artifacts being searched and a baked constant would
+      # make the search trivially self-satisfying.
+      - ZS_DS_PROBE_CANARY=${ZS_DS_PROBE_CANARY}
+      # How long to hold the listener up so checks 12 and 9 can both be run by
+      # hand. An expired window costs a whole deployment.
+      - ZS_DS_SERVE_FOR=${ZS_DS_SERVE_FOR:-45m}
+      # Set on the GPU run only. Absent, TestDS_GPU expects 501 and treats it as
+      # the positive CPU-only result.
+      - ZS_DS_EXPECT_GPU=${ZS_DS_EXPECT_GPU:-}
+      # Optional: path to the deployed app-compose.json inside the container, so
+      # check 2 can try to REPRODUCE compose_hash rather than merely observe it.
+      - ZS_DS_COMPOSE_PATH=${ZS_DS_COMPOSE_PATH:-}
+      # The production os_image_hash this deployment is supposed to be running.
+      # Check 2b asserts it. Without a pin, `phala deploy` auto-selects and
+      # measured 2026-08-25 it picked a DEV image — on which every other
+      # attestation claim still verifies perfectly.
+      - ZS_DS_EXPECT_OS_IMAGE=${ZS_DS_EXPECT_OS_IMAGE:-}
+      # Check 16. Asserts rather than reports; see TestDS_SidecarLoopback.
+      - ZS_DS_EXPECT_SIDECAR=${ZS_DS_EXPECT_SIDECAR:-}
+
+    restart: "no"
+
+  # Check 16 — the GPU rung's deployment shape, in miniature.
+  #
+  # Stands in for an in-CVM inference engine (Kronk). The question is whether
+  # dstack accepts a SECOND service at all, and whether `network_mode: service:`
+  # lets it share the node's network namespace so the node can reach it at
+  # 127.0.0.1 — the address the node's in-CVM engine rule already assumes.
+  # TestDS_SidecarLoopback's godoc has the full stakes.
+  #
+  # THIS SERVICE IS UNCONDITIONAL, and that is a deliberate cost. Compose has no
+  # way to include a service only sometimes that dstack would honour (`profiles`
+  # gates STARTING, not the text, and nothing passes --profile here), so its
+  # bytes are in the measured document on every run from now on and compose_hash
+  # moves accordingly. Two consequences worth knowing rather than rediscovering:
+  # captures from earlier single-service runs no longer compare, and if the
+  # platform refuses a two-service compose the whole probe stops deploying — in
+  # which case the refusal IS the finding, and reverting this block restores the
+  # rest.
+  dsengine:
+    # Same image as the probe, in stand-in mode. One image keeps the experiment
+    # to one variable: a second digest would make "the platform refused the
+    # compose" and "the second pull failed" indistinguishable from outside.
+    image: ${PROBE_IMAGE}
+
+    # The whole point of the check. A service in another service's network
+    # namespace may not declare `ports:` — docker compose rejects the
+    # combination — which is itself the property a real deployment wants: the
+    # engine is unreachable from the gateway by construction, not by policy.
+    network_mode: "service:dstackprobe"
+
+    # No dstack socket by design. The engine has no attestation role; its
+    # measurement is its image digest in this document, which is exactly the
+    # argument for the sidecar shape.
+    environment:
+      # Non-empty puts the binary into stand-in mode instead of the suite.
+      # Kronk's own default bind, so the port is the one a real node would use.
+      - ZS_DS_SIDECAR=127.0.0.1:11435
+
+    restart: "no"
+
+volumes:
+  # Check 11 (GCP open question 1, where the answer is no): does a named volume
+  # survive a CVM stop/start? Decides whether zs.settlement_db_path and
+  # server.tls.acme.cache_dir can be durable on this platform — Confidential
+  # Space offers neither, so a node there runs stateless with TLS terminated
+  # outside the CVM. Only the SECOND boot answers it.
+  probe-state: {}

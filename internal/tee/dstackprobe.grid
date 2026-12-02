@@ -1,0 +1,39 @@
+# Boot-chain grid for `dstackprobe.sh matrix`: which of MRTD and RTMR0-2 move
+# with the image, the instance size and the host.
+#
+#   label  os_image  instance_type  [teepod_id]
+#
+# Each row is one CVM: created, measured, deleted. Labels name the result
+# directory under testdata/ds_measurements/, so a row already measured is
+# skipped on a re-run.
+#
+# What the rows separate:
+#   - two sizes per image: does RTMR0 (or RTMR1, via memory) move with the SKU?
+#   - the same shape twice: does anything move between two boots of one shape?
+#     For a host comparison, pin the second row to another host with a
+#     teepod_id from `dstackprobe.sh teepods`.
+#   - one GPU row: the nvidia image and the GPU passthrough's ACPI tables.
+#
+# Check `phala instance-types` for the sizes your account offers and add a
+# middle size if there is one. h200.small is $4.80/hr; its row is deleted as
+# soon as it is measured.
+
+065-small     dstack-0.6.5           tdx.small
+065-small-2   dstack-0.6.5           tdx.small
+065-large     dstack-0.6.5           tdx.large
+064-small     dstack-0.6.4           tdx.small
+064-large     dstack-0.6.4           tdx.large
+# dstack-0.5.9, 0.5.12 and 0.6.1 are no longer trusted (proto's
+# attest.TrustedDstackBootChains): Phala's earlier KMS, whose root key leaked,
+# keyed the nodes on them. The script no longer knows their hashes.
+# 0512-small    dstack-0.5.12          tdx.small
+# 0512-small-2  dstack-0.5.12          tdx.small
+# 0512-large    dstack-0.5.12          tdx.large
+# 061-small     dstack-0.6.1           tdx.small
+# 061-small-2   dstack-0.6.1           tdx.small
+# 061-large     dstack-0.6.1           tdx.large
+# 059-small     dstack-0.5.9           tdx.small
+
+# The GPU row: dstack-nvidia-0.5.12 is trusted but NOT measured, so every GPU
+# node is refused until this row is run and its values go into proto.
+# nv0512-h200   dstack-nvidia-0.5.12   h200.small

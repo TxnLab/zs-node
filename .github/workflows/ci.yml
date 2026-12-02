@@ -1,0 +1,112 @@
+name: CI
+
+# Mirrors zs-proxy's and TxnLab/zerosignal's CI. `go test ./...` deliberately does
+# NOT cover the scale/load suite — those are build-tag-gated (`make test-scale`)
+# and excluded from the default run.
+
+# On request, not on every push: the tests run locally before a push, so an
+# automatic run on each PR commit repeated work already done. Dispatch it from
+# the Actions tab, or label a PR `ci` to run it on that PR and its later
+# commits. main is covered by main-image.yml's own test job, which gates the
+# commit image — something a green run over here could not do, since workflows
+# don't gate each other.
+#
+# A fork's pull request runs here with a read-only token and no secrets, and
+# only after a maintainer applies `ci` (which needs triage access) and approves
+# the run. Never move this to `pull_request_target`: that runs in this
+# repository's context, with its secrets.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+
+permissions:
+  contents: read
+
+# Cancel the older run when a newer commit lands on the same ref. Nothing here
+# mutates shared state, so unlike release-docker.yml's tag-scoped group this one
+# is ref-scoped and cancelling — it only reclaims runners.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build, vet, and test
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ci')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Deliberately NOT `go-version-file: go.mod`. setup-go feeds the go
+      # directive to semver.satisfies as a RANGE, so a patch-level directive
+      # (`go 1.27.0`) matches that ONE patch and CI silently stops taking Go
+      # security releases. `1.27.x` accepts any patch; bump it when
+      # moving to a new minor.
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.x'
+
+      # setup-go takes a 1.27 patch from the runner's cache or its own
+      # manifest, both of which trail go.dev after a release, and it exports
+      # GOTOOLCHAIN=local so the go command stays on it. Setting GOTOOLCHAIN
+      # to the newest patch makes the go command fetch that one itself,
+      # checked against the Go checksum database. The list is not checked, so
+      # only a bare version from it reaches GITHUB_ENV.
+      - name: Use the newest Go patch
+        run: |
+          minor="$(go env GOVERSION | cut -d. -f1-2)"
+          tc="$(curl -fsSL --max-time 30 --retry 3 --proto '=https' 'https://go.dev/dl/?mode=json' | jq -r --arg m "$minor." '[.[].version | select(startswith($m))] | first')"
+          [[ "$tc" =~ ^go1\.[0-9]+\.[0-9]+$ ]] || { echo "::error::go.dev lists no supported $minor release"; exit 1; }
+          echo "GOTOOLCHAIN=$tc" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+  race:
+    name: Race test
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ci')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Deliberately NOT `go-version-file: go.mod`. setup-go feeds the go
+      # directive to semver.satisfies as a RANGE, so a patch-level directive
+      # (`go 1.27.0`) matches that ONE patch and CI silently stops taking Go
+      # security releases. `1.27.x` accepts any patch; bump it when
+      # moving to a new minor.
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.x'
+
+      # setup-go takes a 1.27 patch from the runner's cache or its own
+      # manifest, both of which trail go.dev after a release, and it exports
+      # GOTOOLCHAIN=local so the go command stays on it. Setting GOTOOLCHAIN
+      # to the newest patch makes the go command fetch that one itself,
+      # checked against the Go checksum database. The list is not checked, so
+      # only a bare version from it reaches GITHUB_ENV.
+      - name: Use the newest Go patch
+        run: |
+          minor="$(go env GOVERSION | cut -d. -f1-2)"
+          tc="$(curl -fsSL --max-time 30 --retry 3 --proto '=https' 'https://go.dev/dl/?mode=json' | jq -r --arg m "$minor." '[.[].version | select(startswith($m))] | first')"
+          [[ "$tc" =~ ^go1\.[0-9]+\.[0-9]+$ ]] || { echo "::error::go.dev lists no supported $minor release"; exit 1; }
+          echo "GOTOOLCHAIN=$tc" >> "$GITHUB_ENV"
+
+      - name: Test with race detector
+        run: go test -race ./...

@@ -1,0 +1,1133 @@
+server:
+  # Public listener. The binary default is loopback (safe); a serving node must
+  # bind all interfaces — use ":9090" (dual-stack IPv4+IPv6; 0.0.0.0 would be
+  # IPv4-only) and serve HTTPS with tls.mode: acme (below), or terminate TLS at a
+  # single reverse proxy — never a load balancer. `zs-node init` writes the public
+  # bind for you. Override with NODE_SERVER_LISTEN.
+  listen: "127.0.0.1:9090"
+  # /healthz and /metrics bind here, off the public listener and out of
+  # any per-IP rate-limit accounting. Empty colocates them on `listen`
+  # (single-port back-compat). Override with NODE_SERVER_PRIVATE_LISTEN.
+  # ":9091" (quoted — leading `:` is a YAML mapping marker) binds all
+  # interfaces, useful when probes / scrape live in a sidecar container.
+  private_listen: "127.0.0.1:9091"
+  read_timeout: "30s"
+  write_timeout: "0s"         # 0 = disabled; required for long SSE streams
+  idle_timeout: "120s"
+  # How often a byte-silent streaming response emits a ": zs-keepalive" SSE
+  # comment during a long prefill (or inter-token gap), so a reverse proxy /
+  # load balancer in front of the node (or a relay) doesn't reset the idle
+  # HTTP/2 stream. Keep it below the smallest idle timeout in front of you
+  # (nginx proxy_read_timeout 60s, Cloudflare ~100s, ALB 60s are common).
+  # 0 = disabled. Override with NODE_SERVER_SSE_KEEPALIVE_INTERVAL.
+  sse_keepalive_interval: "15s"
+  # TLS for the public listener. Three modes:
+  #   off (default) — plain HTTP; front the node with a TLS reverse proxy.
+  #   manual        — load cert + key from disk at startup.
+  #   acme          — Let's Encrypt via DNS-01, renewed in the background.
+  # The private listener (/healthz, /metrics) is never wrapped — it stays
+  # plaintext on the loopback default. Bind `listen` to a non-loopback
+  # address (and probably :443 / :9443) when enabling TLS.
+  tls:
+    mode: "off"
+    # manual:
+    #   cert_path: /etc/zerosignal/tls/fullchain.pem
+    #   key_path:  /etc/zerosignal/tls/privkey.pem
+    # acme:
+    #   # email is optional: when omitted it defaults to
+    #   # operator_<operator_id>@algo.xyz on mainnet (operator_<operator_id>@dotalgo.io
+    #   # on testnet). It's only the Let's Encrypt account contact and never has to be
+    #   # deliverable — set it explicitly only to get cert-expiry notices at a real inbox.
+    #   # email:   "ops@example.com"
+    #   cache_dir: /var/lib/zs-node/tls-cache  # writable, persists account + certs
+    #   # ACME mode runs DNS-01 against the operator's NFD on chain — the
+    #   # only DNS provider this node supports. Requires algod.network in
+    #   # {testnet, mainnet} (localnet has no public DNS suffix) and the
+    #   # operator's NFD app id, which is normally loaded from chain via
+    #   # zs.escrow_app_id + the operator box. The keystore signing key
+    #   # authenticates the u.dns updates.
+    #   #
+    #   # `domains` is optional: when omitted, the node resolves the
+    #   # operator's NFD at startup and uses its public-suffix apex
+    #   # (somenfdname.algo.xyz on mainnet, somenfdname.dotalgo.io on testnet),
+    #   # or <label>.<suffix> when zs.nfd_record_name is set (e.g.
+    #   # node1.somenfdname.algo.xyz). Set `domains` explicitly only for
+    #   # other subdomains / SANs (e.g. ["node.somenfdname.algo.xyz"]).
+    #   # domains: ["node.example.com"]
+    #   #
+    #   # directory_url defaults to Let's Encrypt production; the staging
+    #   # endpoint is useful for testing the wiring without burning quota:
+    #   # directory_url: "https://acme-staging-v02.api.letsencrypt.org/directory"
+    #   #
+    #   # propagation_delay forces the solver to wait this long after writing
+    #   # the TXT record before it begins polling for visibility — chain
+    #   # confirm → NFD indexer → authoritative DNS zone refresh is not
+    #   # instant, and any earlier query gets NXDOMAIN cached by recursive
+    #   # resolvers per the SOA MINIMUM TTL.
+    #   propagation_delay: "30s"
+    #   propagation_timeout: "6m"
+    #   #
+    #   # Bootstrap the A record once at provisioning. Host:port
+    #   # discovery is handled by the operator URL on chain (read from
+    #   # the operator box), not by DNS — so a single A record is all
+    #   # u.dns needs (at the apex @, or under nfd_record_name's label).
+    #   # The set-apex subcommand wraps the common cases:
+    #   #   zs-node nfd-dns set-apex auto             # public node (detects IP), apex A
+    #   #   zs-node nfd-dns set-apex --name=node1 auto # RR mode: write A under "node1"
+    #   #   zs-node nfd-dns set-apex localhost        # loopback model (127.0.0.1)
+    #   #   zs-node nfd-dns set-apex 203.0.113.1      # explicit IP
+    #   # The "loopback model" is for "every user runs their own node and
+    #   # the public UI talks back to localhost": DNS resolution returns
+    #   # 127.0.0.1 globally, so each user's browser hits its own
+    #   # loopback while the cert (issued for the public hostname) still
+    #   # validates. See `zs-node nfd-dns --help` for the full CLI.
+    #
+    # ip_sync — opt-in background loop that keeps the operator's NFD
+    # A / AAAA record (apex @, or the zs.nfd_record_name label)
+    # pointed at the node's current public IP (detection is identical to
+    # `nfd-dns set-apex auto`). Off by default. Only runs when tls.mode is
+    # manual or acme (clients reach the node by NFD-derived FQDN then) and
+    # algod.network is testnet | mainnet; it needs the operator's NFD app
+    # id, normally loaded from chain via zs.escrow_app_id + the operator
+    # box. Each detected change is one on-chain u.dns update signed by the
+    # NFD owner; co-resident records (other names, SRV, TXT) are left
+    # untouched.
+    # ip_sync:
+    #   enabled: true        # default false
+    #   # ipv4 / ipv6 default to auto-detect when omitted: every tick
+    #   # probes both families and publishes A and/or AAAA for whichever
+    #   # the host has a public address on (a family with no public
+    #   # address is the normal case, logged at debug — not warn). Set a
+    #   # family to false to never publish it; set it to true to require
+    #   # it (then a sustained detect failure is logged at warn).
+    #   # ipv4: true
+    #   # ipv6: true
+    #   interval: 1m         # default 1m, which is also the minimum
+    #   ttl: 1m              # record TTL, default 1m — kept at the tick
+    #                        # interval so a moved IP isn't served from a
+    #                        # resolver cache longer than it takes us to
+    #                        # detect the move.
+    #   # url — ip_sync ALSO keeps the on-chain OperatorRecord.baseUrl (the
+    #   # discovery endpoint the proxy reads to reach this node) in step
+    #   # with the canonical https://<nfd-public-suffix or label>:<port>
+    #   # URL, via one updateOperatorUrl call signed by the hot signing
+    #   # key. Defaults ON when ip_sync.enabled and requires tls.mode=acme
+    #   # + zs.escrow_app_id. Set enabled: false to manage baseUrl
+    #   # out-of-band (e.g. fronting the node with a CDN / reverse proxy
+    #   # whose port differs from server.listen).
+    #   # url:
+    #   #   enabled: true      # default true when ip_sync.enabled
+    # Env: NODE_SERVER_TLS_IP_SYNC_{ENABLED,IPV4,IPV6,INTERVAL,TTL,URL_ENABLED}
+
+# Algorand node (algod) selection. Settlement verification consumes it
+# (pending-txn lookup + escrow.settle group submission). Setting `network`
+# alone is enough: it picks
+# a sensible default endpoint (nodely.dev for testnet/mainnet,
+# http://localhost:4001 for localnet) and token. `endpoint` and `token`
+# are optional overrides for private nodes or paid API tiers.
+# A Solana node (chain.rail: solana, below) sets no algod block.
+algod:
+  network: ""                 # localnet | testnet | mainnet (empty with no endpoint = mainnet)
+  endpoint: ""                # optional override — takes precedence over the network default
+  token: ""                   # optional override — prefer NODE_ALGOD_TOKEN env
+                              # (setting token alone for a paid nodely.dev tier is fine)
+
+# Settlement rail. With no chain block the node settles on Algorand (algod.*,
+# zs.escrow_app_id). `zs-node init --network=solana-localnet|solana-devnet`
+# writes the Solana form. On Solana the algod block, zs.escrow_app_id, the NFD
+# fields, tls.mode: acme and tls.ip_sync are refused, and the signing key loads
+# from the same *_MNEMONIC / ZS_MNEMONIC_URLS sources as a BIP-39 phrase
+# (Phantom/Solflare account 0, m/44'/501'/0'/0'), a solana-keygen keypair file's
+# JSON array, or a base58 64-byte secret key — see
+# ../proto/go/keystore/README.md "Solana keys". Env: NODE_CHAIN_{RAIL,NETWORK,RPC_URL,PROGRAM_ID}
+# chain:
+#   rail: solana
+#   network: devnet           # devnet | localnet — the preset supplies rpc_url and program_id
+#   # rpc_url: ""             # optional override (a private or paid RPC)
+#   # program_id: ""          # optional override; required when network is unset
+#   # open_policy: parity     # parity | strict — when a paid request starts its work
+#   # open_commitment: finalized   # finalized | confirmed — when an open counts as landed
+#   # payout_interval: 1h     # how often the vault's accruals go to the owner and treasury
+#   # payout_min_micro_usdc: 1000000
+#   # free_daily_tokens: 1000000   # free models' token budget per UTC day
+#   # free_max_in_flight: 2
+#   # free_credit_issuers: []      # unset: the preset's; []: none
+#   # free_uncredited_share: 0.5
+
+# A Solana rail beside the Algorand one: one node serving payers on both
+# chains. Leave the chain block above unset (the node itself is the Algorand
+# rail) and register the node on Solana at https://<this host><base_path>.
+# Models, prices, the backend, limits and the listener are shared;
+# zs.max_active_tickets caps both rails together, unless
+# rails.solana.zs.max_active_tickets gives the Solana rail its own. Each
+# rail keeps its own keys and ledger, and under tee.mode its own
+# attestation (cached beside
+# tee.attestation.evidence_cache_path as <name>.solana<ext>).
+# Env: NODE_RAILS_SOLANA_CHAIN_{NETWORK,RPC_URL,PROGRAM_ID}
+# rails:
+#   solana:
+#     base_path: /sol         # default; the Solana rail's routes, /healthz and /metrics live under it
+#     chain:                  # a Solana node's chain block; rail may be omitted
+#       network: devnet
+#     zs:
+#       operator_id: 0        # the Solana operator and node accounts
+#       node_id: 0
+#       settlement_db_path: "" # required, and different, when zs.settlement_db_path is set
+#       ticket_ttl: 20s       # Solana allows at most 30s; defaults to zs.ticket_ttl
+#       max_active_tickets: 0 # set to count the rail's tickets apart, capped per model
+#                             # (never above the node's cap); 0 shares zs.max_active_tickets
+#       min_charge:
+#         lamports: 0         # the Solana rail's network-fee component
+
+logging:
+  level: "info"               # debug | info | warn | error
+  format: "text"              # text | json
+
+llm:
+  # "openai_passthrough" forwards to an OpenAI-compatible HTTP endpoint
+  # (real OpenAI, vLLM, hosted OpenAI-compat gateways, Ollama, ...).
+  # "lmstudio", "llamacpp", and
+  # "kronk" point at a locally-running LM Studio,
+  # llama-server or Kronk: they share the openai_passthrough chat path but query
+  # the runtime's native metadata API (LM Studio's /api/v1/models,
+  # llama-server's /props, Kronk's /v1/kronk/*) so /v1/zs/details carries context
+  # windows and modalities without operators hand-authoring every
+  # entry in zs.models[].context. /v1/models stays OpenAI-
+  # compatible — the rich metadata flows out via /v1/zs/details,
+  # which the proxy and TUI consume.
+  # "kronk" additionally reports each model's provenance source, which its
+  # bare GGUF-file-stem ids cannot otherwise satisfy — without it the model
+  # identity gate drops every model from the advertised catalog. Unlike
+  # llama-server, Kronk serves many models from one process.
+  # "local" supervises a local llama.cpp `llama-server` child process — see
+  # node/internal/llm/LOCAL_PROVIDER.md for the remaining single-model
+  # limit and the macOS dev workflow.
+  # "vertexai" targets Google Vertex AI's OpenAI-compatible surface using Application Default
+  # Credentials (intended for nodes running inside GCP). All non-OpenAI
+  # providers emulate /v1/responses on top of /v1/chat/completions when
+  # the upstream lacks a native Responses surface.
+  # For an **image-only** node — no text inference at all — simply
+  # omit this entire `llm:` block. When image_llm.provider is set and
+  # `llm:` is unset, the node engages image-only mode automatically:
+  # /v1/chat/completions and /v1/responses 404 with
+  # text_inference_not_supported. (`provider: ""` is also accepted as
+  # an explicit form for operators who like being explicit.)
+  provider: "openai_passthrough"
+# provider: "lmstudio"            # base_url defaults to http://localhost:1234/v1, api_key optional, translate_responses_to_chat defaults to false (recent LM Studio implements /v1/responses natively)
+# provider: "llamacpp"            # base_url defaults to http://127.0.0.1:8080/v1, api_key optional, translate_responses_to_chat defaults to true (llama-server has no /v1/responses)
+# provider: "kronk"               # base_url defaults to http://127.0.0.1:11435/v1, api_key optional, translate_responses_to_chat defaults to false (Kronk implements /v1/responses natively).
+#                                 # Also publishes a per-model context window and admission capacity that zs-node init/doctor size max_active_tickets from.
+  openai:
+    # Connection settings shared by openai_passthrough, lmstudio,
+    # llamacpp, and kronk. For the three local runtimes — lmstudio,
+    # llamacpp, kronk — base_url and api_key are both optional: leave
+    # them empty to pick the runtime's stock loopback default and skip
+    # the Authorization header (none of the three authenticate by
+    # default).
+    #
+    # base_url is the upstream's OpenAI-compatible API root — bare
+    # endpoint paths (/chat/completions, /responses, /models) are
+    # appended directly. Include the version segment (typically /v1)
+    # yourself. For non-/v1-rooted upstreams (e.g. z.ai, whose endpoint
+    # is https://api.z.ai/api/paas/v4/chat/completions) set base_url to
+    # the full prefix: "https://api.z.ai/api/paas/v4".
+    base_url: "https://api.openai.com/v1"
+    api_key: ""               # prefer NODE_LLM_OPENAI_API_KEY env var; optional for lmstudio / llamacpp / kronk
+    timeout: "0s"             # 0 = disabled; required for long streams
+                              # does not trigger the endpoint-override startup warning)
+    # Emulate /v1/responses on top of /v1/chat/completions for upstreams
+    # that don't implement the Responses API (older LM Studio, llama.cpp's
+    # own server, some vLLM builds). The translator drops
+    # previous_response_id and reasoning fields and emits an empty
+    # response.id (so clients don't try to chain turns server-side
+    # against a stateless backend), so leave it false whenever the
+    # upstream does implement /v1/responses. Defaults to true for
+    # provider=llamacpp (llama-server has no /v1/responses); defaults to
+    # false for provider=lmstudio (recent LM Studio implements it
+    # natively) and provider=openai_passthrough. Set explicitly to
+    # opt-in for older LM Studio builds or non-conforming gateways.
+    translate_responses_to_chat: false
+    # DEV-ONLY debugging escape hatch. When true, on every non-2xx response
+    # from the upstream LLM the node prints a human-readable dump of the
+    # request it sent AND the upstream's error response (with provider
+    # error.message rendered as real newlines) to STDERR — handy for seeing
+    # exactly what an OpenAI-compatible backend (e.g. vLLM) rejected. This
+    # writes decrypted prompt/response content to stderr, deliberately
+    # bypassing the node's prompt/response non-retention guarantee, so it
+    # logs a loud startup WARN and is a hard error under tee.mode != none.
+    # Leave false in production. Override via NODE_LLM_OPENAI_DEBUG_DUMP_ERRORS.
+    debug_dump_errors: false
+    # Diagnostic: log each upstream `usage` object verbatim at INFO ("raw
+    # upstream usage"). Use it to confirm which cached-token (or other) fields a
+    # provider actually reports — e.g. whether z.ai/GLM, vLLM, or DeepSeek
+    # surface a cache field the node doesn't yet price. Privacy-safe (the usage
+    # object is counts-only, no prompt/response content), so unlike
+    # debug_dump_errors it is NOT gated by tee.mode. Off by default to avoid log
+    # noise; flip on for a capture run. Override via NODE_LLM_OPENAI_LOG_RAW_USAGE.
+    log_raw_usage: false
+  # ---------------------------------------------------------------------------
+  # Zero data retention. Applied automatically wherever the upstream supports
+  # expressing it, on both of the two upstreams that have a mechanism:
+  #
+  #   api.x.ai      the node refuses any response without
+  #                 `x-zero-data-retention: true`. Enable org-level ZDR in the
+  #                 xAI console (Team Settings) or the node will not boot.
+  #                 `store: false` does NOT cover xAI's 30-day audit retention.
+  #                 There is no knob to turn this off — the node only CHECKS a
+  #                 header the upstream already sends, so it costs nothing.
+  #   openrouter.ai the node pins `provider.zdr: true` and
+  #                 `provider.data_collection: "deny"` onto every request.
+  #                 OpenRouter's settings are tighten-only, so your dashboard
+  #                 cannot weaken this. The cost: a model with no ZDR endpoint
+  #                 cannot be routed at all, and the node refuses to start
+  #                 rather than serve it. `:free` variants are the usual cause.
+  #
+  # That last cost is the one thing here you can turn off. If you need to serve
+  # a model OpenRouter has no zero-retention route for, and you accept what that
+  # means, release the pin:
+  #
+  #   allow_upstream_retention: true    # and image_llm.* for the image route
+  #
+  # Read all four consequences before you do. (1) Zero data retention is no
+  # longer required, so a retaining endpoint can serve your payers' prompts.
+  # (2) `data_collection: "deny"` goes with it — which re-opens OpenRouter's Data
+  # Training block, and that ships with "allow free endpoints that train on
+  # request data" SWITCHED ON. (3) This route advertises no `upstream_enforced`
+  # retention tier, so payers choosing an operator see no guarantee from you.
+  # (4) Both keys become caller-writable: a client talking straight to your node
+  # can set them itself, because only the proxy strips them.
+  #
+  # It affects OpenRouter only — there is nothing to release anywhere else, and
+  # `zs-node doctor` warns if you leave it set where it does nothing. It does NOT
+  # touch the xAI gate above. Per route, because the two can point at different
+  # upstreams. Shown as `true` because `false` IS the default — uncommenting a
+  # `false` line does nothing, and offering it here would read as the way to
+  # switch something off.
+  # allow_upstream_retention: true
+  #
+  # Everywhere else there is no mechanism to pin or check, so the node
+  # advertises no retention tier. If you hold a real zero-retention agreement
+  # with that provider (an OpenAI or Azure ZDR contract, a Vertex data
+  # agreement, hardware you own), say so here. It advertises
+  # `retention: operator_declared` — the weakest tier, shown to payers as your
+  # word rather than as evidence — and is IGNORED wherever the node already
+  # derives a tier, so it can neither upgrade nor downgrade a checked node.
+  # `zs-node doctor` warns if you leave one set where it has no effect.
+  # upstream_zdr_declared: false
+  # local:
+  #   # Path to the llama.cpp `llama-server` binary. Defaults to
+  #   # /usr/local/bin/llama-server (matches the upstream Linux container).
+  #   # On macOS dev: `brew install llama.cpp` and set this to
+  #   # /opt/homebrew/bin/llama-server.
+  #   binary_path: "/opt/homebrew/bin/llama-server"
+  #   # Wait this long for the child's GET /health to return 200 before
+  #   # giving up on startup. Big GGUFs on cold storage may need 60s+.
+  #   startup_timeout: "60s"
+  #   host: "127.0.0.1"           # loopback only; the proxy is the public face
+  #   port: 0                     # 0 = OS picks an ephemeral port
+  #   max_loaded: 1               # multi-instance routing is the next slice
+  #   # parallel_slots controls how many concurrent inference sessions the
+  #   # supervised llama-server can decode at once. 0 (default) auto-derives
+  #   # from zs.max_active_tickets so admission and inference capacity
+  #   # match. The supervisor always passes --cont-batching when slots > 1.
+  #   parallel_slots: 0
+  #   verbose_llama: false        # also pump child stdout into slog (very verbose)
+  #   models:
+  #     # Slice 1 supports exactly one model entry — declaring more is a
+  #     # config error pointing at the router follow-up. Pricing comes
+  #     # from zs.default_pricing or a matching zs.models[].pricing
+  #     # entry below (one or the other is required); absent
+  #     # zs.models[].context logs a warning at startup.
+  #     - id: "qwen-2.5-0.5b"
+  #       model_path: "/path/to/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
+  #       # Per-session token budget. The supervisor multiplies by
+  #       # parallel_slots and passes the product as llama-server's -c,
+  #       # so each concurrent session gets exactly this many tokens of
+  #       # KV cache (subject to the GGUF's trained max position).
+  #       context_window: 32768
+  #       gpu_layers: 99          # 0 = CPU only; 99 = all GPU layers (Metal/CUDA)
+  #       threads: 0              # 0 = llama-server default
+  #       # Forwarded verbatim to llama-server. Do not set --parallel,
+  #       # -np, or --cont-batching here — those are derived from
+  #       # parallel_slots and will be rejected at startup.
+  #       extra_args: []
+
+  # vertexai:
+  #   # Google Cloud project that hosts Vertex AI. The runtime authenticates
+  #   # via Application Default Credentials — Cloud Run service identity,
+  #   # GKE Workload Identity, GCE service account, or `gcloud auth
+  #   # application-default login` for local dev. There is no api_key
+  #   # field; short-lived OAuth access tokens are minted from ADC and
+  #   # refreshed automatically.
+  #   project: "my-gcp-project"
+  #   # Vertex AI region. us-central1 has the broadest model availability;
+  #   # match this to the region your service account is authorized in.
+  #   location: "us-central1"
+  #   # 0 = disabled (required for long SSE streams). Leave at 0 unless
+  #   # you have a specific reason to bound a single inference call.
+  #   timeout: "0s"
+  #   # Optional override for the upstream URL. Empty = build the canonical
+  #   # https://{location}-aiplatform.googleapis.com/v1/projects/{project}/locations/{location}/endpoints/openapi
+  #   # endpoint from project + location. Set this only for tests or
+  #   # self-hosted Vertex-compatible mirrors.
+  #   endpoint: ""
+  #   models:
+  #     # Operator-declared catalog (Vertex's compat layer is fronted by
+  #     # /v1/models we synthesize here, not proxied). Use the publisher-
+  #     # prefixed id Vertex expects on the wire. Pricing comes from
+  #     # zs.default_pricing or matching zs.models[].pricing
+  #     # entries below; absent zs.models[].context logs a warning
+  #     # at startup.
+  #     - id: "google/gemini-2.5-flash"
+  #       context_window: 1048576
+  #     - id: "google/gemini-2.5-pro"
+  #       context_window: 2097152
+  #     # OpenAI MaaS models on Vertex are also OpenAI-shaped:
+  #     # - id: "openai/gpt-oss-120b"
+  #     #   context_window: 131072
+
+  # Upstream-LLM health probe. The node calls the provider's discovery
+  # endpoint (a GET /v1/models against the upstream for
+  # openai_passthrough / lmstudio / llamacpp) every `interval`, so
+  # /v1/zs/details advertises only the models the backend currently
+  # serves and /v1/zs/reserve returns 503 (provider_unavailable)
+  # while the backend is down — the "I shut down vLLM and the node kept
+  # taking reservations" case. Always on; this block only tunes cadence.
+  # See node/docs/operator-guide.md#upstream-health-check.
+  # health_check:
+  #   interval: "30s"          # probe cadence
+  #   timeout: "5s"            # per-probe deadline; must be < interval
+  #   failure_threshold: 2     # consecutive failures before the backend is marked down
+zs:
+
+  # Ticket-gated admission (SPEC.md §3a). Every prompt-carrying request must
+  # be an application/vnd.zs+json envelope referencing a live, unconsumed
+  # ticket_id obtained from /v1/zs/reserve. Plaintext POSTs are rejected.
+  operator_id: 0                # stable on-chain id assigned by ZeroSignalEscrow.createOperator (id 0 is reserved).
+                                # Owner address + NFD are fetched from the on-chain operator box at startup.
+  node_id: 0                    # stable per-operator id of THIS node, assigned by ZeroSignalEscrow.createNode (id 0 reserved).
+                                # The node's signing address is fetched from the on-chain node box at startup.
+                                # See ../proto/go/keystore/README.md for env-var (<NAME>_MNEMONIC) and cloud-URL (ZS_MNEMONIC_URLS) options,
+                                # and its "Solana keys" for the forms a Solana node's key loads in.
+  max_active_tickets: 16        # default per-model concurrency cap; reserve 429s when a model hits its cap.
+                                # Each model has its own independent pool — override per model under
+                                # zs.models[].max_active_tickets. There is no shared cross-model ceiling.
+                                # Match it to what the backend actually runs: too high and the payer's escrow
+                                # is already open when the excess stalls or is rejected upstream (they are
+                                # refunded in full, but lose the round trip); too low and reserves 429 while
+                                # the hardware idles. A backend that publishes its own concurrency (Kronk's
+                                # per-model admission-capacity, llama-server's total_slots) lets zs-node
+                                # init size this for you and zs-node doctor report it when it drifts.
+
+  # payer_slot_cap bounds how many of a model's max_active_tickets slots a
+  # SINGLE authenticated payer (payer_addr) may hold at once, so one funded
+  # account can't reserve a model's whole pool and starve everyone else. Reserve
+  # returns 429 payer_slot_cap — a code DISTINCT from no_capacity (which means
+  # the whole per-model pool is full across all payers). Default 4; per-model
+  # override under zs.models[].payer_slot_cap; 0 disables the per-payer cap (the
+  # model-wide max_active_tickets still applies). This is a *concurrency* cap —
+  # the complementary *rate* limit is the rate_limits.reserve_per_account bucket
+  # further down. Only sybil-robust while payer-signature verification is on (the
+  # default), since an unauthenticated payer_addr is rotatable. YAML-only — there
+  # is no env override for this knob.
+  payer_slot_cap: 4
+
+  # nfd_record_name — optional DNS label for the node's A/AAAA record and
+  # operator URL. Empty (the default) = apex: the node publishes itself at
+  # the NFD's public suffix (somenfd.algo.xyz on mainnet, .dotalgo.io on
+  # testnet), so reaching node1.somenfd.algo.xyz would require owning a
+  # *segment NFD* node1.somenfd.algo. Set a bare label (e.g. "node1") to
+  # instead publish a named A/AAAA record "node1" inside the parent NFD's
+  # u.dns: node1.somenfd.algo.xyz then resolves with no segment NFD, and
+  # the ACME cert domain + on-chain operator URL become node1.somenfd.algo.xyz.
+  # Consumed by tls.acme (default cert domain), tls.ip_sync (the record it
+  # writes), and the operator URL. The NFD itself is identified by the
+  # operator's on-chain box (loaded at startup), not a config field here.
+  # A long label eats into the 248-byte operator-URL ceiling.
+  # Env: NODE_ZS_NFD_RECORD_NAME.
+  # nfd_record_name: "node1"
+
+  # ticket_ttl is the window between GET /v1/zs/reserve and the actual
+  # inference POST (/v1/chat/completions or /v1/responses). The node checks
+  # expiry at consume time (top of the inference handler); a POST that arrives
+  # after expires_at gets HTTP 402 ticket_invalid.
+  #
+  # TTL does NOT limit how long inference or streaming can run. A 5-minute
+  # stream on a 5s TTL ticket completes normally — the slot is held until
+  # the handler returns, regardless of TTL.
+  #
+  # This window covers only the CLIENT/PROXY round-trip: proxy processing,
+  # submitting the open() group on-chain to get its txid, and sending the
+  # sealed POST. It does NOT cover the node waiting for that open() to appear
+  # in its own pending pool — that's a separate budget (mempool_poll_timeout
+  # below), spent after the POST is admitted. So 5s is comfortable: it only
+  # has to bound how long a client may sit between reserve and POST. It is
+  # deliberately tight: an abandoned reserve (a client that never POSTs) frees
+  # its slot in 5s rather than squatting max_active_tickets capacity, and the
+  # replay-attack window stays small. Raise it only if a client legitimately
+  # needs longer between reserving and POSTing.
+  ticket_ttl: "5s"
+
+  # default_expires_after is the fallback signed Ticket.ExpiresAt — the
+  # settlement-complete deadline the contract reads to gate refund_inactive —
+  # for any model without its own expires_after. Decoupled from ticket_ttl and
+  # defaulted to 5m so slower / reasoning models settle without per-model
+  # tuning. The happy-path co-signed settle still fires seconds after delivery;
+  # this only widens the window before an abandoned ticket becomes refundable.
+  #
+  # Sizing note: keep default_expires_after ≳ your p99 inference duration (+ the
+  # ~30s settlement watchdog). Models that run longer (image / video) set a
+  # larger per-model expires_after. See docs/operator-guide.md §"Ticket TTL and
+  # request lifecycle".
+  default_expires_after: "5m"
+
+  # Pricing is in USD per 1,000,000 tokens — the unit most AI providers
+  # quote pricing in, so values can be pasted directly from a vendor's
+  # price page (e.g. OpenAI gpt-4o-mini: $0.15 / 1M input → input_rate:
+  # 0.15). The node converts these to microUSDC at reserve time directly
+  # (USDC has 6 decimals and is dollar-pegged, so it's
+  # `ceil(usd_per_1m * 1_000_000)`) and pins the resulting microUSDC-per-1M
+  # rate into the signed ticket. The escrow contract escrows USDC, so this
+  # is the amount that gets locked in on open() and disbursed at settlement.
+  #
+  # These rates are NET of the protocol fee — what YOU receive. The protocol
+  # fee (the contract's protocolFeeBps) is added on top and paid by the payer;
+  # the node grosses up the escrowed max_price at reserve to cover it. So you
+  # do NOT need to inflate your published rates to absorb the fee — set them to
+  # the amount you want to keep per 1M tokens.
+  #
+  # Pricing policy the node implements:
+  #   - Reservation: max_output_tokens is rounded up to the next 1K
+  #     (minimum 1K) when sizing max_price. input_tokens stays exact.
+  #   - Settlement: input billed exactly per token; output billed per
+  #     token but with a 1000-token floor. Unused microUSDC refund
+  #     automatically via the escrow contract.
+  #
+  # Set EITHER default_pricing OR at least one entry under zs.models
+  # (or both). When both are set, a model's per-model pricing entry
+  # overrides the default for that model; an omitted or empty (`pricing: {}`)
+  # entry inherits the default. Models surfaced by provider discovery
+  # (LM Studio's /api/v1/models, llama.cpp's /v1/models, the OpenAI
+  # passthrough's /v1/models) are auto-eligible for reserve when
+  # default_pricing is set — operators with a uniform "$X/1M for everything
+  # I serve" fleet only need default_pricing.
+  default_pricing:
+    # input_rate: 0.15           # USD per 1M input tokens
+    # output_rate: 0.60          # USD per 1M output tokens
+    # cache_read_rate: 0.0375    # OPTIONAL. USD per 1M *cached-read* input
+    #                            # tokens — the prompt subset an upstream served
+    #                            # from a prefix/prompt cache. Pass an upstream
+    #                            # cache discount through to the payer (OpenAI-
+    #                            # style is ~25% of input_rate; 0 = free cached
+    #                            # reads). OMIT to bill cached reads at input_rate
+    #                            # (no discount, identical to pre-cache billing).
+    #                            # No-op for upstreams that don't report a cached
+    #                            # count (LM Studio, Ollama, older llama.cpp) —
+    #                            # they bill everything at input_rate regardless.
+
+  # ALGO/USD price oracle. The node fetches the live price in a
+  # background goroutine and caches it; the cached value is returned
+  # to the proxy on each Reserve as `algo_usd_price` so clients can
+  # express the *ALGO network fees* (open + ack-settle group fees)
+  # in USD. The oracle is NOT in the inference-pricing path — Reserve
+  # tolerates an unhealthy oracle and just omits the rate from the
+  # response.
+  oracle:
+    source: "coingecko"          # only "coingecko" supported for now
+    refresh_interval: "30s"       # how often to fetch a fresh quote
+    max_staleness: "5m"           # past this, Reserve omits algo_usd_price; pricing still works
+    min_algo_usd: 0.01            # reject oracle quotes below this as unreliable
+    http_timeout: "10s"           # per-fetch deadline
+    # endpoint: ""                # optional override; empty uses CoinGecko's simple-price URL
+
+  # Hot signing-address ALGO-balance monitor. Polls the signing address's
+  # on-chain balance on a cadence and publishes the SPENDABLE part (balance
+  # minus Algorand's min-balance) on /metrics as zs_signing_balance_algos,
+  # with a last-success timestamp, plus a
+  # de-duped WARN log when SPENDABLE drops below warn_below_algos. The signing
+  # address pays the network fee on every txn the node submits (settlement,
+  # ACME, ip_sync), and proxies/clients stop sending inference requests to a
+  # node with less than 5 ALGO spendable (the node logs an ERROR when it crosses
+  # that floor), so alert on this to refill before either happens. The node
+  # itself never stops serving on it (boot still hard-fails below 1 ALGO
+  # total). Runs for relay-only nodes too, without the routing-floor ERROR.
+  #
+  # The 10 → 5 ALGO gap covers ~700 paid requests. A busy node can burn through
+  # that inside one poll, so the WARN and ERROR land together; to keep the WARN
+  # a poll ahead, set warn_below_algos to at least
+  #   5 + (paid requests/s × poll_interval in seconds × 0.007)
+  # (≈ 5 + 2.1 × requests/s at the 5m default). A relay-only node never faces
+  # the routing floor and may set it lower, to the float its ACME / ip_sync
+  # writes need.
+  signing_balance:
+    poll_interval: "5m"           # how often to read the balance (0 disables the poller and both logs; positive values floored to 30s)
+    timeout: "10s"                # per-poll algod deadline
+    warn_below_algos: 10          # WARN-log below this many ALGO spendable; keep it above the 5 ALGO routing floor (0 disables the log; gauges stay)
+
+  # Per-request minimum charge (SPEC.md §3a "Minimum charge"). Every
+  # paid-model ticket carries a min_price = max of two components;
+  # settlement clamps amount_charged up to it on non-zero usage (a
+  # failed inference still refunds in full). Free-model tickets bypass
+  # the floor. The defaults below match a pre-min_charge node — only the
+  # token component is on, at the same effective 1000-token level the
+  # node used to hard-code.
+  min_charge:
+    # Token component: a tiny successful response bills as if it
+    # produced at least this many output tokens at the ticket's output
+    # rate (e.g. 1000 × $0.60/1M output ≈ 600 microUSDC), so a
+    # successful request never settles for ~0 microUSDC. 0 disables
+    # this component. Default 1000.
+    output_tokens: 1000
+    # µALGO component: Algorand minTxnFee units (1,000 µALGO each) to
+    # recover per request via the cached ALGO/USD oracle —
+    # ceil(algo_txns × 1000 × algo_usd_price) microUSDC (e.g. 7 × 1000
+    # µALGO at $0.18/ALGO ≈ 1260 microUSDC). 0 = disabled (default).
+    # Recommended when enabling: 7 — the happy-path 2 minTxnFee at
+    # open() + 5 minTxnFee at the atomic settle (2 co-signed outers + 3
+    # disbursement inners; ~7,000 µALGO the operator absorbs per request).
+    # The settle fee is sized to the disbursements that fire, so a free
+    # model settles for 2 and a failed request 3. Disabled automatically
+    # on free-rate models and while the oracle is unavailable.
+    algo_txns: 0
+
+  # Realistic reserve sizing + inference-time input-budget enforcement
+  # (SPEC.md §3a). The caller (client / proxy) sizes a ticket's input_count
+  # from the actual request body plus a tool-loop headroom term, so a small
+  # question against a big-context model no longer locks a full-window-worth of
+  # USDC in escrow. The node CAPS that value at context_window − max_output and
+  # never raises it. Because the reserve is now realistic (not the
+  # worst case), the node reconciles actual usage against it at inference time.
+    # The inference-time input-budget check. Default TRUE — it is the operator's
+    # protection against a payer that under-declares input_count. When on, a
+    # plain request whose decrypted body exceeds the reserved input_count is
+    # rejected before any upstream call (zero-cost, refunded in full), and a
+    # tool loop is cut off at the budget boundary (the user still gets a final
+    # answer synthesized from the tool results gathered so far). Set false to
+    # opt out — for a trusted single-user node, or to run "monitor mode" where
+    # over-budget requests are only metered (zs_reserve_input_budget_over_total)
+    # and logged but still served, so you can size the real rate. The node logs
+    # a startup WARN when this is off on a settling node.
+    enforce_input_budget: true
+    # Fractional slack the measured input may exceed the reserved input_count
+    # by before it counts as over-budget — absorbs estimator jitter between the
+    # caller's sizing and the node's re-measurement. Default 0.10 (10%),
+    # clamped to [0, 1].
+    input_budget_tolerance: 0.10
+    # Per-tool-loop-iteration input-token headroom ADVERTISED on /v1/zs/details
+    # so callers size a tool-carrying reserve as
+    # body_bound + max_tool_iterations × this. Size it from your tools' typical
+    # result size (e.g. builtin_tools.web_read.max_bytes). Advisory: a mismatch
+    # only changes the reserve, never correctness. Default 4000.
+    tool_headroom_per_iteration: 4000
+
+  # Fill OpenAI's safety_identifier request field with a synthetic
+  # "zs:" + base64(HMAC-SHA256(operator-scoped key, payer)) value derived from
+  # the verified-on-chain payer address, when the caller hasn't supplied their
+  # own (a client-supplied value is always preserved). Default false —
+  # injection is off. Enable it to give upstreams that use safety_identifier
+  # for abuse / rate-limiting a stable per-payer grain, keyed so a shared
+  # upstream can't join one payer across operators. Not all providers support
+  # this.
+  inject_safety_identifier: false
+
+  # Model identity / provenance gate. So the same underlying model resolves to
+  # ONE canonical name across operators (instead of fragmenting under each
+  # operator's free-typed id), the node requires every advertised model to carry
+  # a checkable identity: EITHER a well-formed `source` (see zs.models[].source
+  # below) OR a wire id on the built-in frontier whitelist of closed-weights
+  # models (gpt-4o, gpt-4o-mini, claude-opus-4-5, gemini-2.5-pro, ...). A model
+  # satisfying neither is dropped from /v1/models and /v1/zs/details (and is
+  # unreservable) with a one-shot startup WARN naming the dropped ids. The gate
+  # affects ADVERTISING only — the wire `model` string stays the routing/billing/
+  # signing key. Image-route models (any model with an `image:` block) are EXEMPT
+  # (a ComfyUI workflow maps to no single HF repo). This gate is ALWAYS ON — there
+  # is no config knob to disable it. See docs/operator-guide.md "Model identity
+  # (provenance gate)".
+  #
+  # Convenience: if you name a model exactly after its HF repo — i.e. the id is
+  # already an "org/model" pair (e.g. "Qwen/Qwen2.5-7B-Instruct") — the node
+  # auto-derives source: "hf:<id>" at load and logs it, so you don't restate the
+  # id as a source. An explicit `source` always wins; a non-org/model id (no
+  # slash) or a rename still needs `source` declared. The guess is syntactic and
+  # unverified (like any declared source) — if it's wrong, declare `source`.
+
+  # Advisory model-taxonomy discovery (family / parameter size / quantization /
+  # finetune variant), surfaced on /v1/zs/details for client-side grouping,
+  # search, and display. NEVER gates routing/price/settlement. The node fills
+  # taxonomy from operator config (zs.models[].coordinates) > HuggingFace Hub
+  # > runner-reported metadata (LM Studio). discover_huggingface enables the HF
+  # Hub lookup — lazy (only on a per-model deep drill-in), cached, fail-open,
+  # keyed off each model's `source`. It is ON by default — the whole point of a
+  # `source: hf:...` is to fetch assured model details for clients. Set it false
+  # only for a node that must make no outbound calls to huggingface.co (the
+  # lookup reveals which models this node serves, though that set is already
+  # public on /v1/zs/details).
+  coordinates:
+    discover_huggingface: true   # HF Hub taxonomy enrichment (default on; false to opt out)
+
+  # Per-model declarations. Each entry under zs.models is the
+  # operator's "I serve this model" signal. Sub-fields:
+  #
+  #   source                  — canonical identity pointer "hf:org/model" (or
+  #                             "hf:org/model@revision"). REQUIRED for open-weights
+  #                             models under the always-on provenance gate above,
+  #                             EXCEPT it's auto-derived from the id when the id is
+  #                             itself an "org/model" pair (frontier-whitelisted ids
+  #                             and image models are also exempt). Advisory: it's the
+  #                             cross-operator identity key + keys HF coordinate
+  #                             discovery, but does NOT affect routing/price/
+  #                             settlement. A malformed value is a hard startup error.
+  #   coordinates             — optional taxonomy override {family, parameters,
+  #                             active_parameters, quantization, variant}; advisory,
+  #                             config wins over HF/runner discovery.
+  #   pricing                 — USD-per-1M rates. Omit or use `{}` to
+  #                             inherit zs.default_pricing. Both rates
+  #                             set to 0 means an explicit free model
+  #                             (does NOT inherit the default).
+  #   context                 — defense-in-depth sizing ceiling enforced at
+  #                             reserve time. The proxy is the primary
+  #                             sizing gatekeeper; this catches
+  #                             misconfigured proxies and clients that
+  #                             bypass the proxy. Absence (or omitted
+  #                             field) means "unbounded for this model".
+  #                             Once a Phase-2 on-chain registry publishes
+  #                             capacities, those values become
+  #                             authoritative and this stays as a safety
+  #                             belt.
+  #   max_active_tickets      — per-model concurrency cap. Omit to use the
+  #                             global zs.max_active_tickets default.
+  #                             Each model has its own independent pool —
+  #                             there is no shared cross-model ceiling.
+  #                             Worth setting on a multi-model pool whose
+  #                             members are sized differently: Kronk reports a
+  #                             per-model admission-capacity, and zs-node init
+  #                             writes an override here for any model that
+  #                             differs from the global.
+  #   payer_slot_cap          — per-model per-payer concurrent-slot cap.
+  #                             Omit or set 0 to inherit the global
+  #                             zs.payer_slot_cap; a positive value overrides
+  #                             it for this model only.
+  #
+  # Auto-discovery: provider=lmstudio and provider=llamacpp pull the
+  # runtime's advertised context window and modalities from
+  # /api/v1/models and /props respectively, so /v1/zs/details
+  # auto-populates without a `context` field here. Setting `context`
+  # below still works as a tighter override.
+  models:
+    # gpt-4o-mini:                 # frontier-whitelisted → no `source` needed
+    #   pricing:
+    #     input_rate: 0.15         # USD per 1M input tokens
+    #     output_rate: 0.60        # USD per 1M output tokens
+    #     cache_read_rate: 0.0375  # OPTIONAL — discounted rate for cached-read
+    #                              # input tokens; omit to bill them at input_rate
+    #   context:
+    #     context_window: 128000
+    #     # SET THIS. It is the model's output ceiling: advertised on
+    #     # /v1/zs/details, enforced at reserve time, and — because callers take
+    #     # a declared ceiling verbatim — the number a client that doesn't ask
+    #     # for a specific one actually gets. Leave it out and every such caller
+    #     # falls back to clamp(context_window / 4, 256, 32768), so long answers
+    #     # are capped at 32768 tokens no matter how big the window is; and a
+    #     # caller that DOES ask for more meets no cap here, reaches the backend,
+    #     # and 400s after the payer's escrow is already open.
+    #     # Must be BELOW context_window — a reservation covers input+output, so
+    #     # a cap at or above the window leaves no room for a prompt and this
+    #     # node is never selected for the model (`zs-node doctor` fails on it).
+    #     max_output_tokens: 16384
+    #     input_modalities: ["text"]          # content types the model accepts: text | image | audio | video
+    #     output_modalities: ["text"]
+    #     # The capability fields below advertise on /v1/zs/details and are
+    #     # optional. reasoning + tool_use OVERRIDE upstream discovery when set
+    #     # (config wins, discovery fills gaps) — declare them for runners that
+    #     # don't publish capabilities (vLLM, llama.cpp, openai_passthrough).
+    #     # LM Studio / llama.cpp auto-discover, so you can omit them there.
+    #     reasoning:                          # advertise a reasoning model
+    #       supported: true
+    #       allowed_efforts: ["off", "low", "medium", "high"]
+    #       default_effort: medium
+    #     tool_use: true                      # tool/function-calling support
+    #     tags: ["nsfw"]                      # free-form labels; config-only (no
+    #                                         # discovery source), OR-unioned across
+    #                                         # operators by the proxy. "nsfw" is the
+    #                                         # canonical content-gating tag.         # content types the model produces
+    # gpt-4o:                      # frontier-whitelisted → no `source` needed
+    #   pricing: {}                # placeholder — inherits default_pricing
+    #   context:
+    #     context_window: 128000
+    #     max_output_tokens: 16384
+    #     input_modalities: ["text", "image"] # vision-capable: accepts images in addition to text
+    #     output_modalities: ["text"]
+    #   max_active_tickets: 4      # tighter concurrency cap for this model
+    #                              # (overrides the global zs.max_active_tickets)
+    # qwen2.5-7b-instruct:         # open-weights id (renamed) → `source` REQUIRED
+    #   source: "hf:Qwen/Qwen2.5-7B-Instruct"  # links it to the HF repo; without
+    #                              # this the always-on provenance gate drops it
+    #   pricing: {}                # placeholder — inherits default_pricing
+    # Qwen/Qwen2.5-7B-Instruct:    # id IS the repo → source auto-derived as
+    #                              # "hf:Qwen/Qwen2.5-7B-Instruct", no `source` needed
+    #   pricing: {}                # placeholder — inherits default_pricing
+    # grok-4.5:                    # xAI Grok — frontier-whitelisted → no `source` needed.
+    #                              # openai_passthrough to base_url https://api.x.ai/v1.
+    #   pricing:
+    #     input_rate: 2.0          # USD / 1M — xAI's below-threshold (base) tier for grok-4.5
+    #     output_rate: 6.0
+    #     cache_read_rate: 0.30    # Grok reports prompt_tokens_details.cached_tokens
+    #     long_context:            # xAI's context-size cliff. A prompt whose input (prompt)
+    #                              # tokens reach threshold_tokens is billed at these HIGH rates
+    #                              # for the WHOLE request — input, cached, AND output. Present ⇒
+    #                              # threshold_tokens > 0 and input_rate/output_rate required, each
+    #                              # >= its base counterpart (a surcharge, not a discount).
+    #       threshold_tokens: 200000
+    #       input_rate: 4.0        # 2x base — xAI doubles the rate at/above the threshold
+    #       output_rate: 12.0
+    #       cache_read_rate: 0.60  # OPTIONAL: omitted, the base discount is carried forward scaled
+    #                              # by the input step-up (0.30 x 4.0/2.0 = 0.60, which is exactly
+    #                              # what xAI charges). You may NOT explicitly set it >= the high
+    #                              # input_rate while the base discounts — an undiscounted high rate
+    #                              # is never advertised, and payers on a pre-tier build would then
+    #                              # bound it against the base discount and refuse every
+    #                              # long-context ticket you sign.
+    #   context:
+    #     context_window: 256000   # the model's TRUE max. With long_context set you NO LONGER cap
+    #                              # this at 200K to avoid under-billing — a >200K request is now
+    #                              # admitted and billed at the high tier instead of rejected.
+    #                              # Safe for short requests too: the node re-checks the tier at
+    #                              # settle against the prompt actually sent, so a reserve that was
+    #                              # sized high (tool headroom, or a previous_response_id chain
+    #                              # reserving the whole window) still bills at the base rates when
+    #                              # the real prompt never reached the threshold.
+    #     reasoning:               # openai_passthrough discovery can't signal this — declare it
+    #       supported: true
+    #       allowed_efforts: ["low", "medium", "high"]
+    #       default_effort: high
+    #     tool_use: true
+
+  # On-chain payment verification. Admission treats algorand_tx_id as the
+  # escrow.open app-call txid, resolves it via
+  # algod.PendingTransactionInformation (the correct primitive — algod
+  # has no group-id-keyed pending lookup), runs
+  # proto/escrow.VerifyOpenAppCall against the operator's published
+  # spec, and populates the request context's payer address from the
+  # app-call's Sender. The payment sibling is NOT re-verified — algod
+  # only admits an open() to the mempool after evaluating the
+  # contract's TEAL, which already gates payment shape and amount.
+  # Requires the top-level algod block to resolve to a reachable endpoint.
+  # Setting escrow_app_id: 0 short-circuits verifyPaymentGroup; this is a
+  # test-isolation hook ONLY (the proxy refuses to start with
+  # escrow_app_id == 0, operator discovery is on-chain, and the settlement
+  # CLI refuses to run with no app id — a 0-mode node is both
+  # undiscoverable in production and unable to claim locked USDC). Set it
+  # to the real deployed ZeroSignalEscrow app id for any production deployment.
+  # On a public network (algod.network: testnet | mainnet) you may OMIT this
+  # entirely — the node falls back to the canonical app id embedded for that
+  # network (testnet 765860477, mainnet 3628061142). An explicit value here
+  # always wins; localnet has no embedded default, so set it there.
+  escrow_app_id: 123456789            # deployed ZeroSignalEscrow app id on your target network
+  mempool_poll_timeout: "5s"          # wait this long for the group to appear in the pool
+  mempool_poll_interval: "100ms"      # inter-poll backoff; a miss costs a full interval of
+                                      # dead time in front of inference, so keep it small
+
+  # SSRF guard for the transport-privacy relay. Every node is a relay: the
+  # /v1/zs/relay route forwards to whatever base_url an on-chain operator
+  # carries. By default the relay client refuses to dial a target that resolves
+  # to a private / loopback / link-local / CGNAT / ULA address — otherwise a
+  # malicious operator could register such a base_url and turn this relay into a
+  # prober against its own LAN. Set true (or NODE_ZS_ALLOW_PRIVATE_RELAY_TARGETS=true)
+  # ONLY for localnet / dev, where operators legitimately run on 127.0.0.1 / 10.x.
+  #allow_private_relay_targets: false
+
+  # Settlement ledger SQLite path. The node records every served
+  # ticket here and the background settlement driver drives each
+  # through on-chain escrow.settle + waits for ConfirmedRound > 0
+  # before marking it done. On startup, any settling entries left
+  # over from a prior process are reconciled against algod via
+  # Driver.Recover.
+  #
+  # Special values:
+  #   ""         - in-memory (non-durable; a crash loses the in-flight
+  #                ledger, though the contract's refund_inactive
+  #                backstop still protects payer funds). Acceptable
+  #                for local dev; not for production.
+  #   ":memory:" - ephemeral SQLite (same durability profile as "",
+  #                but exercises the real sqlite code path).
+  #   <path>     - durable SQLite file. Recommended.
+  settlement_db_path: "./settlement.db"
+  settlement_lapse_grace_seconds: 300  # node-side wait before settleLapsed(); must be >= the ZeroSignalEscrow contract's settlementGraceDefault (default 100 SECONDS). 300 >= 100 ✓
+
+  # Self-eviction watchdog (on by default). Periodically reads THIS node's own
+  # operator box; if it's confirmed gone — admin-evicted, admin-unregistered,
+  # or voluntarily unregistered — the node shuts down with a non-zero exit so a
+  # supervisor surfaces it (an unregistered operator can't settle, so serving on
+  # is pointless). Eviction of OTHER operators is an admin-only slashing action
+  # on the contract; nodes never drive it. Requires escrow_app_id + operator_id.
+  # Disable with enabled: false.
+  self_eviction:
+    enabled: true                      # exit if our operator is removed on chain (default true)
+    #interval: "5m"                     # how often to re-check our own box
+    #threshold: 3                       # consecutive "missing" reads before exiting (rides out a reorg)
+
+  # Built-in tools (zs_web_search, zs_image_search, zs_web_read)
+  # that the node advertises on /v1/zs/details and executes locally
+  # when a client's chat-completions or responses request contains a
+  # matching {"type":"zs_*"} tool entry. The node rewrites the entry
+  # into an OpenAI function tool so the LLM can invoke it, runs the
+  # tool on the model's tool_call, appends the result, and re-invokes
+  # the LLM — the client sees only the final answer. Usage across all
+  # internal rounds is aggregated into a single receipt.
+  builtin_tools:
+    enabled: true               # unset or true → advertise and execute
+    max_iterations: 5           # absolute ceiling on chat→tool→chat loops. DEFAULT
+                                # is 20 when omitted (clamped to [1,20]); the 5 here
+                                # is a conservative example, not the default.
+                                # Advertised to clients as max_tool_iterations.
+    max_stalled_iterations: 3   # PRIMARY loop guard: consecutive no-progress rounds
+                                # (only repeating a tool+args it already called)
+                                # tolerated before the loop aborts as stalled.
+                                # Default 3 (clamped to [1,10]); node-internal, not
+                                # advertised. A real search→read→search chain makes
+                                # progress each round and runs up to max_iterations.
+
+    web_search:
+      enabled: true
+      max_results: 10           # 1..25 (DDG HTML page caps at 25)
+      safe_search: "moderate"   # strict | moderate | off
+      timeout: "15s"
+
+    image_search:
+      # NOTE: zs_image_search is currently FORCE-DISABLED in code
+      # (imageSearchForceDisabled in internal/config/config.go) because its DDG
+      # image backend is broken — this enabled flag is overridden to false at
+      # load time, so the node won't advertise or run it regardless of what you
+      # set here until a working provider is wired up.
+      enabled: true
+      max_results: 10           # 1..100
+      safe_search: "moderate"
+      timeout: "15s"
+
+    # The node fetches the URL and converts it to markdown in-process — no
+    # intermediary service is told what your users asked to read, and the site
+    # sees this node's IP.
+    web_read:
+      enabled: true
+      # Two ceilings, doing different jobs. max_bytes caps the markdown handed
+      # to the model (keeps LLM context bounded). max_download caps the raw
+      # page pulled off the wire before conversion — a page can be far larger
+      # than the markdown it distills to. Over max_download the read is
+      # REFUSED, not truncated: half an HTML document converts to nonsense.
+      # max_download must be >= max_bytes.
+      #
+      # max_download is NOT a memory budget. Converting a page peaks at roughly
+      # 20-70x the page's own size (readability builds and scores a DOM of the
+      # whole document; the multiple depends on page structure). The node caps
+      # concurrent conversions internally, but raising this raises RAM use by a
+      # large multiple. 4 MiB is ~2x the largest real article observed — a long,
+      # link-dense page is ~2 MB; a typical one is 200-350 KB.
+      max_bytes: 65536          # markdown returned to the model
+      max_download: 4194304     # raw page fetched off the wire (4 MiB)
+      # Conversions running at the same time. Peak memory is roughly
+      # max_download x (20-70) x max_concurrent, so THIS is the lever to lower
+      # on a memory-capped deployment (a container/cgroup limit): it costs
+      # latency — reads queue — where lowering max_download instead would make
+      # large pages permanently unreadable. 4 suits a node that owns its box.
+      max_concurrent: 4
+      timeout: "15s"
+      # Because the node does its own fetching, a URL resolving into private
+      # space would turn a read into a probe of this host's LAN or its cloud
+      # metadata endpoint. web_read refuses any URL whose *resolved* address is
+      # private / loopback / link-local / CGNAT — so a public hostname pointing
+      # inward, or DNS rebinding, is refused too. Set true (or
+      # NODE_ZS_BUILTIN_TOOLS_WEB_READ_ALLOW_PRIVATE_TARGETS=true) ONLY for
+      # localnet / dev; it logs a startup WARN. Network defense only — the
+      # separate provenance gate (read only URLs the user gave you or a search
+      # returned) is always on and not configurable.
+      #allow_private_targets: false
+
+  # Public-facing rate limiting (optional). The whole block is optional:
+  # when absent or every bucket below is at zero, the node skips
+  # constructing a limiter and the only admission throttle is
+  # max_active_tickets. Recommended on any node exposed publicly so a
+  # flood of /v1/zs/reserve calls can't starve the ticket store.
+  #
+  # Real client IP is read from CF-Connecting-IP (Cloudflare) >
+  # X-Real-IP > X-Forwarded-For (rightmost) > the TCP peer address.
+  # Header trust is unconditional — operators behind a cloud LB get
+  # correct per-IP limits with no flag, and an attacker spoofing
+  # headers on a directly-exposed node has equally cheap recourse via
+  # IP rotation, which per-IP limiting was never going to defeat.
+  #
+  # Each bucket below is a token bucket: a caller idle for a while
+  # accrues credit up to "burst", then is capped at "rps" over
+  # sustained traffic. Setting either rps or burst to 0 disables the
+  # bucket.
+  #
+  # /healthz and /metrics are always exempt — Prometheus scrapes and
+  # k8s liveness probes routinely come from a single in-cluster IP.
+  #
+  # rate_limits:
+  #   idle_eviction: "30m"          # entry GC window (default 30m)
+  #   max_keys: 100000              # cap on live (bucket, key) pairs (default 100k)
+  #   reserve_per_ip:
+  #     rps: 2
+  #     burst: 5
+  #   reserve_per_account:          # by Algorand PayerAddr; only when
+  #     rps: 5                      # escrow is enabled and the request
+  #     burst: 10                   # supplies one
+  #   llm_per_ip:                   # /v1/chat/completions + /v1/responses
+  #     rps: 5
+  #     burst: 20
+  #   discovery_per_ip:             # /v1/models, /v1/zs/details, etc.
+  #     rps: 20
+  #     burst: 40
+  #   attestation_nonce:            # /v1/zs/attestation?nonce=... (TEE only)
+  #     rps: 1                      # one bucket for the whole node, not per IP:
+  #     burst: 5                    # callers arrive via relays. Each hit mints a quote.
+
+# Confidential computing (opt-in). Default: disabled — node behaves as
+# today, operators trust their host.
+#
+# Enabling tee.mode advertises this node as TEE-capable on
+# /v1/zs/details and exposes /v1/zs/attestation; the proxy
+# verifies the attestation evidence before routing prompts here.
+# See docs/tee.md.
+#
+# tee.mode:
+#
+#   none           — default; not TEE-capable.
+#   stub           — dev-only; produces a well-formed-but-untrusted
+#                    bundle so the pipeline can be exercised on a
+#                    laptop. Proxies reject stub evidence unless
+#                    explicitly opted in.
+#   dstack-tdx     — Intel TDX confidential VM under dstack (Phala
+#                    Cloud or self-hosted).
+#   nvidia-cc-tdx  — accepted by the config but not implemented in this
+#   nvidia-cc-snp    build; the node refuses to start with either.
+#
+# tee.dataflow says where the prompt is decrypted and answered:
+#
+#   sealed_local (default)  The engine runs inside the CVM: llm.provider=local,
+#                           or under dstack-tdx a loopback lmstudio / llamacpp /
+#                           kronk service in the same measured compose.
+#                           openai_passthrough is refused, even on 127.0.0.1.
+#   attested_passthrough    The node forwards plaintext to one named upstream.
+#                           Needs a passthrough provider whose zero retention the
+#                           node confirms per response, or a
+#                           tee.upstream_attestation block. The posture block on
+#                           /v1/zs/details names the upstream.
+#
+# Any other dataflow value stops the node at boot.
+#
+# tee:
+#   mode: "dstack-tdx"
+#   dataflow: "sealed_local"
+#   attestation:
+#     # Longest the node goes without minting. It also re-mints on every
+#     # key rotation (~20 min) and, on dstack-tdx, when the model catalog
+#     # changes (at most once a minute). /v1/zs/attestation serves 503 once
+#     # the bundle is older than 2x this.
+#     refresh_interval: "1h"
+#     # Optional disk path so a brief node bounce doesn't drop the
+#     # operator out of the proxy's verified set. Mount from a
+#     # CVM-encrypted volume.
+#     evidence_cache_path: "/var/lib/hay-ai/attestation/last.json"
+#     # Where the node reads Intel's revocation / TCB collateral from, to
+#     # publish alongside its quote so a payer can still verify it while
+#     # the public service is unreachable from their network. Leave at the
+#     # default unless you run a PCCS of your own — the collateral is
+#     # Intel-signed and re-checked by every verifier either way, so a
+#     # different source buys nothing, and Intel's own PCS is unreachable
+#     # from a browser (no CORS). Unreachable is never fatal: the node
+#     # WARNs and publishes evidence without it.
+#     pccs_url: "https://pccs.phala.network"
+
+# image_llm: optional image-generation backend. Independent of `llm:`
+# (text inference) — an operator can run both, either, or just images.
+# When unset (empty `provider`) the node 404s /v1/images/generations and
+# no model in zs.models[] may declare an `image:` block. When set,
+# every image-flagged model in zs.models[] must use this backend.
+#
+# image_llm:
+#   provider: "comfyui"           # "" | "comfyui" | "comfyui_cloud"
+#   comfyui:
+#     base_url: "http://127.0.0.1:8000"
+#     # Optional. Absolute path to the ComfyUI base directory (the one
+#     # containing input/, output/, temp/). Set it when the node can write
+#     # there — ComfyUI co-located or sharing a volume — and the node deletes
+#     # the input/output images it generates after each request. Leave unset
+#     # to clean up yourself (cron over <comfyui>/input/zs-*.*, output/,
+#     # temp/); vanilla ComfyUI exposes no delete API. Self-hosted only —
+#     # Cloud cleans up via asset DELETE. Prefer a local FS (the delete runs
+#     # synchronously on the request path). Absolute path required. Override
+#     # with NODE_IMAGE_LLM_COMFYUI_DATA_DIR. See docs/operator-guide.md
+#     # "Disk cleanup".
+#     # data_dir: "/home/comfy/ComfyUI"
+#   # comfyui_cloud:
+#   #   base_url: "https://cloud.comfy.org/api"
+#   #   api_key: ""               # prefer NODE_LLM_COMFYUI_CLOUD_API_KEY
+#
+# --- Image-only operator (no text inference) ---
+# Just omit the `llm:` block entirely and configure image_llm + image
+# models. The node auto-detects image-only mode when llm: is unset and
+# image_llm.provider is set:
+#
+#   image_llm:
+#     provider: "comfyui"
+#     comfyui:
+#       base_url: "http://127.0.0.1:8000"
+#       # data_dir: "/home/comfy/ComfyUI"   # absolute; lets the node clean up
+#                                           # generated files (see above)
+#
+#   zs:
+#     models:
+#       sdxl-base:
+#         # No `source:` needed — image-route models (any model with an `image:`
+#         # block) are EXEMPT from the always-on provenance gate:
+#         # a ComfyUI workflow maps to no single HF repo. Declare an
+#         # `source: "hf:org/model"` only if the checkpoint IS on HF (e.g.
+#         # stabilityai/stable-diffusion-xl-base-1.0) and you want cross-operator
+#         # grouping / HF coordinates.
+#         # No `pricing:` needed either — an image-route model produces no tokens
+#         # and is priced entirely by `image_rate` below. Omit the block; the node
+#         # serves the model on zero token rates and never inherits
+#         # `zs.default_pricing` (which stays in effect for your chat models).
+#         image:
+#           backend: "comfyui"
+#           image_rate: 0.05      # USD per 1024²-standard image, size-aware (× factor(size, quality)); see docs/operator-guide.md "How billing works"
+#           max_n: 4
+#           defaults: {width: 1024, height: 1024, steps: 20, cfg: 7.0}
+#           comfyui:
+#             # Bundled built-ins, referenced by BARE name (no .json, no
+#             # aliasing): zimage, comfy_zimage, flux2_edit, hidream_edit.
+#             # Anything else is a startup failure — use template_path for
+#             # your own API-format workflow.
+#             template_internal: "zimage"      # or template_path: ".../workflow.json"
+#           #
+#           # OPTIONAL size/quality bounds. All four are unset by default, which
+#           # means "render and bill exactly what the caller asked for" — the
+#           # right choice for ComfyUI, which handles arbitrary sizes. Set them
+#           # for a backend that only renders fixed tiers (xAI): see
+#           # docs/operator-guide.md "Capping size & quality (fair pricing)".
+#           #
+#           #   default_size: "2048x2048"  # fill-in AND FLOOR: a caller asking
+#           #                              # for less is raised to it, so they
+#           #                              # can't buy a cheaper tier than you
+#           #                              # actually render. Raises the bill for
+#           #                              # callers who used to request small
+#           #                              # sizes — set it deliberately.
+#           #   max_size: "2048x2048"      # ceiling; an over-cap request is
+#           #                              # shrunk to this area, keeping aspect.
+#           #   default_quality: "medium"
+#           #   max_quality: "medium"      # still load-bearing on xAI: billing
+#           #                              # measures the delivered image's SIZE,
+#           #                              # but quality leaves no trace in it, so
+#           #                              # an uncapped `quality: high` bills ×4
+#           #                              # for something xAI discards.
+#
+# (Writing `llm.provider: ""` explicitly works too — equivalent shape.)
+#
+# On an image-only node:
+#   - /v1/chat/completions and /v1/responses 404 (text_inference_not_supported)
+#   - /v1/images/generations is served as usual
+#   - /v1/models and /v1/zs/details advertise only image models
+#   - per-backend health gating still applies: when the image backend
+#     is unreachable, image models drop from /v1/models and image
+#     reserves 503 with provider_unavailable

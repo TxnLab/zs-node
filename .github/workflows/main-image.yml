@@ -1,0 +1,130 @@
+name: main-image
+
+# Every push to main is tested, then built into ghcr.io/txnlab/zs-node:<commit
+# SHA>. The image is pushed only once the tests pass, so a SHA tag that exists
+# is a commit that passed them, and a successful run of this workflow is the
+# signal a deployment that tracks main can poll for. Nothing here deploys
+# anything, and no job holds a secret.
+#
+# These are not releases. No payer's TEE trust list names their digests, and
+# operators should run a v* image (release-docker.yml).
+#
+# A test build of a branch is a dispatch on that branch: the same tests, then
+# ghcr.io/txnlab/zs-node:<that branch's head SHA>. A deployment that tracks
+# main polls only main's runs, so it never picks one up; deploy it by its SHA.
+# The image is public like the branch it came from, so an embargoed fix must
+# not be built here.
+#
+# Tags are excluded: `on: push` unfiltered also fires on `v*`, which would
+# rebuild the $GITHUB_SHA image the main push already pushed while
+# release-docker.yml builds the release one. A dispatch on a tag does nothing.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+# Nothing by default; each job asks for what it uses.
+permissions: {}
+
+# Serialize per ref and never cancel: a cancelled run leaves the newest commit
+# without an image, and anything polling for it stays a commit behind until
+# the next push.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Run Go tests
+    if: startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # Deliberately NOT `go-version-file: go.mod`. setup-go feeds the go
+      # directive to semver.satisfies as a RANGE, so a patch-level directive
+      # (`go 1.27.0`) matches that ONE patch and CI silently stops taking Go
+      # security releases. `1.27.x` accepts any patch; bump it when
+      # moving to a new minor.
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.x'
+      # setup-go's manifest can trail go.dev by a patch: see ci.yml.
+      - name: Use the newest Go patch
+        run: |
+          minor="$(go env GOVERSION | cut -d. -f1-2)"
+          tc="$(curl -fsSL --max-time 30 --retry 3 --proto '=https' 'https://go.dev/dl/?mode=json' | jq -r --arg m "$minor." '[.[].version | select(startswith($m))] | first')"
+          [[ "$tc" =~ ^go1\.[0-9]+\.[0-9]+$ ]] || { echo "::error::go.dev lists no supported $minor release"; exit 1; }
+          echo "GOTOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - name: Vet
+        run: go vet ./...
+      - name: Run tests
+        run: go test -v ./...
+
+  image:
+    name: Build and push the commit image
+    needs: test
+    if: startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker buildx build --platform linux/amd64 -t "ghcr.io/txnlab/zs-node:$GITHUB_SHA" -f Dockerfile .
+      # Logged in only after the build, so no build step runs beside the credential.
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Push
+        run: |
+          docker push "ghcr.io/txnlab/zs-node:$GITHUB_SHA"
+          echo "::notice ::Pushed ghcr.io/txnlab/zs-node:$GITHUB_SHA"
+
+  cleanup-ghcr:
+    name: Prune old commit images
+    needs: [image]
+    # Once per main push is plenty; a test build has nothing to add.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A failed prune must not fail the run: a successful run is what marks
+    # this commit's image as ready.
+    continue-on-error: true
+
+    permissions:
+      packages: write
+
+    # Release images are multi-arch: each `v*` tag is an index whose linux/amd64
+    # and linux/arm64 manifests are separate, UNTAGGED package versions. A
+    # version-count pruner (actions/delete-package-versions) can't see that
+    # relationship, so it either deletes old releases outright or strips their
+    # platform children, leaving tags that no longer pull. Release digests are
+    # TEE trust values a payer allowlist names, so a node still running one must
+    # be able to re-pull it. This action deletes an index together with its
+    # children and never treats a live index's children as untagged.
+    #
+    # Commit images are pruned by age, not by count: GHCR is the only copy, and
+    # a deployment that promotes a commit image can run it for weeks while main
+    # moves on. Its pods must still be able to pull it when they reschedule.
+    steps:
+      - name: Prune commit images older than six months (releases are never deleted)
+        uses: dataaxiom/ghcr-cleanup-action@d52806a0dc70b430571a37da1fde39733ffd640f # v1.2.2
+        with:
+          package: zs-node
+          exclude-tags: 'v*,latest'
+          older-than: '6 months'
+          keep-n-tagged: 10
+          delete-untagged: true
+          validate: true

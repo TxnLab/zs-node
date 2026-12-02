@@ -1,0 +1,124 @@
+# Build-context exclusions.
+#
+# THE RULE: exclude only files git does NOT track. Everything tracked stays in
+# the context, and TestDockerignoreExcludesNoTrackedFile enforces it.
+#
+# That rule is not tidiness — it is what makes the version stamp true. `.git` is
+# in the context (see below), so Go's VCS stamping runs `git status` inside the
+# builder. Excluding a TRACKED file makes git see a deletion, the tree reads as
+# dirty, and every binary is stamped `<sha>-dirty` forever. Measured: 13 tracked
+# files were excluded here (`/docs/`, `/deploy/`, `/RELEASE.md`,
+# `config.example.yaml`, `.idea/`), so the flag was permanently on and therefore
+# meaningless — it could no longer distinguish CI from someone building with
+# real uncommitted changes, which is exactly the thing worth catching for an
+# image whose measurement a payer verifies.
+#
+# The two original reasons still hold for UNTRACKED files:
+#
+#  1. REPRODUCIBILITY. The Dockerfile does `COPY . ./` into the builder stage, so
+#     anything in the context lands in a build layer. Local-only state that
+#     changes between runs (settlement.db, dist/, editor scratch) makes the same
+#     source produce a different layer — which is exactly what the attested TEE
+#     measurement must not do.
+#  2. HYGIENE. data/ holds operator secrets and live state (node.key,
+#     settlement.db, tls-cache), and config.yaml can carry upstream API keys.
+#     None of it reaches the published image — the final stage is FROM scratch
+#     and copies only the binary plus the CA bundle — but there is no reason to
+#     put a private key into a build layer at all.
+#
+# CI (actions/checkout) never has the untracked ones, so this mainly protects
+# local and third-party rebuilds. That makes it MORE important, not less: a
+# reproducible build is one an outsider can run from a working tree and get our
+# digest — and "the build context is every tracked file" is a property they can
+# check, where "every tracked file minus a list" is one they must take on faith.
+#
+# Adding a tracked path here costs nothing visible and silently re-breaks the
+# stamp. Don't. If a tracked file genuinely must not ship, untrack it.
+
+# --- DO NOT ADD .git ---------------------------------------------------------
+# It is load-bearing. When VERSION/COMMIT build-args are unset (the internal
+# per-commit pipeline), the binary falls back to Go's VCS stamping, which reads
+# .git from the context. Excluding it silently produces an unversioned binary.
+# -----------------------------------------------------------------------------
+
+# Operator secrets + live runtime state
+/data/
+/config.yaml
+/*.yaml
+# ...but these three ARE tracked, and the broad /*.yaml and /.env.* rules above
+# would otherwise swallow them — which is precisely the dirty-stamp bug.
+!/.goreleaser.yaml
+!/config.example.yaml
+/*.key
+# A Solana signing key made where LOCALNET.md says, and the ledgers zs-node
+# init names after each config (localnet.settlement.db and its WAL files).
+/node.json
+/*.db
+/*.db-shm
+/*.db-wal
+/.env
+/.env.*
+!/.env.release.example
+
+# Deployment-instance secrets live in a SUBDIRECTORY (deploy/dstack/.env.secrets
+# holds the provider key and the operator mnemonic), which the root-anchored
+# rules above do not reach — so it rode into the builder layer. Untracked, so
+# excluding it does not dirty the version stamp. Unanchored deliberately: the
+# next deployment recipe will have its own directory and the same file.
+**/.env.secrets
+
+# The other two deployment-instance files, excluded for REPRODUCIBILITY (rule 1
+# above) rather than secrecy — they carry no key, but they hold one operator's
+# image digest and on-chain identity and change between deployments, so leaving
+# them in would make the same source produce a different builder layer. Their
+# committed `.example` twins stay, which is what a reader reviews. Untracked, so
+# no effect on the version stamp.
+#
+# This does NOT starve the attested build: that one runs with deploy/dstack/ as
+# its context root, and .dockerignore is read from the context root, so this
+# file never applies to it.
+/deploy/dstack/config.yaml
+/deploy/dstack/docker-compose.yaml
+# `zs-node tee compose --force` writes a timestamped backup beside the file;
+# an untracked one would otherwise land in the `COPY . ./` layer and move the
+# image digest, which is the measured value.
+#
+# Unanchored for the same reason as its .gitignore twin: `-o` defaults to a
+# CWD-relative `docker-compose.yaml`, so the backup usually appears at the
+# repository root rather than in deploy/dstack/, where neither the anchored
+# rule nor `/*.yaml` (no `.bak` suffix) reaches it. Matches no tracked file,
+# so it cannot dirty the version stamp.
+*.yaml.bak*
+
+# Build outputs (also regenerated, so never an input)
+/dist/
+/out/
+/zs-node
+/llamastub
+# One per main package, written to the working directory by `go build ./...`.
+/release-allowlist
+/webread-compare
+/gha-creds-*.json
+
+# Editor / OS / agent scratch.
+#
+# /.idea/ is NOT here despite being scratch-shaped: five of its files are
+# tracked, so excluding it dirtied the stamp. It reaches the builder stage only
+# — the final stage is FROM scratch and copies just the binary and the CA
+# bundle — so the published image is byte-identical either way.
+/.vscode/
+/.claude/
+**/.DS_Store
+
+# Merge-conflict leftovers (see .gitignore)
+*.ours.md
+*.theirs.md
+
+# RELEASE_NOTES.md is generated and gitignored, so excluding it is free.
+# /docs/, /deploy/ and /RELEASE.md used to be excluded here "so a docs-only edit
+# cannot invalidate the builder layer cache" — but all of them are tracked, and
+# that cache saving cost a permanently-dirty version stamp. A docs edit now
+# rebuilds the `COPY . ./` and `go build` layers; the latter has a cache mount,
+# so it is seconds, and `go mod download` is keyed on go.mod/go.sum and does not
+# rebuild at all.
+/RELEASE_NOTES.md

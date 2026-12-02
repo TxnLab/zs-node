@@ -1,0 +1,447 @@
+name: release-allowlist
+
+# Publishes this release's two TEE trust values into the Go SDK's
+# attest.TrustedComposeSkeletons / TrustedNodeImages (TxnLab/zerosignal
+# go/attest/releases.go). zs-proxy reads those lists, and the TypeScript SDK the
+# browser client runs is generated from them in the same pull request.
+#
+# A merged PR reaches payers only after a protocol release and the proxy's and
+# client's pin bumps.
+#
+# WHY IT EXISTS. Those values live in a separate git repository with nothing
+# executable spanning it and this one. A release missing from it is refused by
+# every payer, SILENTLY — the deploy succeeds, the quote verifies, and payers
+# route elsewhere with nothing logged on the operator's side. Hand-copying them
+# produced three distinct bugs in one afternoon.
+#
+# IT DOES NOT CHANGE WHO A PAYER TRUSTS. The values still land through a
+# reviewed pull request and the protocol's normal release. Only the copy-paste
+# step is removed. Nothing here is fetched at runtime by any verifier — the
+# lists stay compiled-in constants, which is the property confidential mode is
+# sold on (zerosignal's SPEC.md §3e rejects a served list for exactly that reason).
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag these values come from (e.g. v0.20.0)
+        required: true
+        type: string
+      image_digest:
+        description: The multi-arch index digest, sha256:-prefixed
+        required: true
+        type: string
+      dry_run:
+        # Declared on BOTH triggers so the workflow_call path states its value
+        # rather than relying on an undeclared input evaluating to null.
+        description: Report the diff without pushing a branch or opening a PR
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      RELEASE_ALLOWLIST_CLIENT_ID:
+        required: false
+      RELEASE_ALLOWLIST_APP_PRIVATE_KEY:
+        required: false
+  # The dispatch trigger is how this is exercised without cutting a tag, which
+  # is the only way to validate the token, both checkouts and the anchors
+  # before a real release depends on them. It is also why this is a separate
+  # file rather than a job inside the tag-only release workflow.
+  #
+  # Dispatch it ON THE TAG (`gh workflow run release-allowlist.yml --ref vX.Y.Z
+  # -f tag=vX.Y.Z -f image_digest=…`). The App key is a secret of the `release`
+  # environment, which accepts `v*` tags only, so a run dispatched from a
+  # branch stops at the pull-request job before it can mint a token.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag these values come from (e.g. v0.20.0)
+        required: true
+        type: string
+      image_digest:
+        description: The multi-arch index digest, sha256:-prefixed
+        required: true
+        type: string
+      dry_run:
+        description: Report the diff without pushing a branch or opening a PR
+        type: boolean
+        default: true
+
+env:
+  IMAGE: ghcr.io/txnlab/zs-node
+  # The branch the pull request targets. It must be the branch the protocol
+  # RELEASES from — its tags come from `main` — because a PR merged anywhere else
+  # adds this release to
+  # a trust list no payer ever receives, and the symptom is the silent one this
+  # whole workflow exists to prevent: every node on the tag verifies fine and
+  # is refused. It pointed at feat/tee-attested-passthrough while that was the
+  # only branch carrying the anchors; v0.19.0's PRs opened against it after the
+  # merge and had to be retargeted by hand.
+  BASE_BRANCH: main
+
+permissions: {}
+
+concurrency:
+  group: release-allowlist-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  compute:
+    name: Compute the release values
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      skeleton_digest: ${{ steps.values.outputs.skeleton_digest }}
+      # The sealed_local shape's skeleton. A release publishes BOTH: a consumer
+      # that received only one refuses every node running the other, and that
+      # refusal is reported by nothing on either side.
+      skeleton_digest_gpu: ${{ steps.values.outputs.skeleton_digest_gpu }}
+      node_image: ${{ steps.values.outputs.node_image }}
+    steps:
+      # THE RUN MUST BE THE TAG IT PUBLISHES. The `release` environment checks
+      # the run's ref, but every checkout below takes `inputs.tag`, which on
+      # workflow_dispatch is free text. Without this, a dispatch on any existing
+      # v* tag with `-f tag=<a branch, a SHA, refs/pull/N/head>` would pass the
+      # environment and then run that other code beside the App token. Tying
+      # the two together means the code that runs is the code at an
+      # admin-created, immutable tag. On workflow_call the ref is the pushed
+      # tag already.
+      - name: The run is the tag it publishes
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/tags/$TAG" ]; then
+            echo "::error::this run is on $GITHUB_REF but publishes '$TAG'. Dispatch it on the tag: gh workflow run release-allowlist.yml --ref <tag> -f tag=<tag> …" >&2
+            exit 1
+          fi
+
+      # PINNED TO THE TAG, NOT THE DISPATCHING BRANCH. The skeleton digest is
+      # computed from the compose in this checkout and is then written into
+      # zerosignal labelled "as published at <tag>". Fully qualified, so a
+      # branch of the same name can't stand in for the tag: actions/checkout
+      # resolves a bare name to a branch first. A tag that does not exist fails
+      # here, loudly, instead of producing a plausible wrong value.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      # Deliberately NOT `go-version-file: go.mod`. setup-go feeds the go
+      # directive to semver.satisfies as a RANGE, so a patch-level directive
+      # (`go 1.27.0`) matches that ONE patch and CI silently stops taking Go
+      # security releases. `1.27.x` accepts any patch; bump it when
+      # moving to a new minor. No module cache: a release restores nothing
+      # another run wrote.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+
+      # setup-go's manifest can trail go.dev by a patch: see ci.yml.
+      - name: Use the newest Go patch
+        run: |
+          minor="$(go env GOVERSION | cut -d. -f1-2)"
+          tc="$(curl -fsSL --max-time 30 --retry 3 --proto '=https' 'https://go.dev/dl/?mode=json' | jq -r --arg m "$minor." '[.[].version | select(startswith($m))] | first')"
+          [[ "$tc" =~ ^go1\.[0-9]+\.[0-9]+$ ]] || { echo "::error::go.dev lists no supported $minor release"; exit 1; }
+          echo "GOTOOLCHAIN=$tc" >> "$GITHUB_ENV"
+
+      # THE GATE. If the embedded compose no longer hashes to the constant, or
+      # its image line is no longer the placeholder, nothing is published: a
+      # skeleton digest that moved without the constant being updated would
+      # otherwise be pushed to the protocol as though it were intended.
+      - name: Verify the embedded compose
+        run: go test ./deploy/dstack/...
+
+      - name: Compute
+        id: values
+        env:
+          DIGEST: ${{ inputs.image_digest }}
+        run: |
+          set -euo pipefail
+          # Full shape, not just the prefix. This value is written verbatim
+          # into the payers' trust lists, and on the workflow_dispatch path
+          # it is operator-supplied — an embedded newline would inject
+          # arbitrary KEY=VALUE pairs into $GITHUB_OUTPUT below.
+          if ! printf '%s' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "image_digest must be sha256:<64 lowercase hex>, got '$DIGEST'" >&2
+            exit 1
+          fi
+          go run ./cmd/release-allowlist print -image "${IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      # SHAPE IS NOT PROVENANCE. The step above proves image_digest is 64 hex
+      # characters; it does not prove those characters are THIS tag's image.
+      # On workflow_dispatch the value is typed by a person, and once inserted
+      # a reviewer cannot tell it from CI's own output — the pull request just
+      # restates the input. So resolve the tag against the registry and require
+      # agreement.
+      #
+      # Through `tee compose`, deliberately, rather than a second resolver
+      # here: that path also asserts the manifest is a multi-arch INDEX, which
+      # is the failure a hand-copied digest actually has (a per-architecture
+      # digest is equally well-formed and is refused by every payer).
+      - name: Cross-check the digest against the registry
+        env:
+          TAG: ${{ inputs.tag }}
+          DIGEST: ${{ inputs.image_digest }}
+        run: |
+          set -euo pipefail
+          resolved=$(go run . tee compose --version "$TAG" --stdout \
+            | sed -n 's/^    image: .*@\(sha256:[0-9a-f]*\)$/\1/p' | head -1)
+          if [ "$resolved" != "$DIGEST" ]; then
+            echo "::error::${IMAGE}:${TAG} is ${resolved:-<unresolved>} in the registry," \
+                 "but image_digest says ${DIGEST}. Publishing it would put a digest into" \
+                 "the payers' trust lists under a tag it does not belong to." >&2
+            exit 1
+          fi
+          echo "registry agrees: ${IMAGE}:${TAG} -> ${resolved}"
+
+  pull-request:
+    name: PR into ${{ matrix.repo }}
+    needs: compute
+    # compute's first step already refuses a mismatch; this keeps the job that
+    # holds the App key from starting at all if that step is ever moved.
+    if: github.ref == format('refs/tags/{0}', inputs.tag)
+    runs-on: ubuntu-latest
+    # Holds the App credentials. The environment admits `v*` tags only.
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - target: proto
+            repo: TxnLab/zerosignal
+            slug: zerosignal
+    steps:
+      # Same ref as the compute job, so the tool that writes the values is the
+      # one reviewed at this tag rather than whatever is on the branch a
+      # dispatch happened to run from.
+      - name: Checkout zs-node (for the tool)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          path: _node
+          persist-credentials: false
+
+      # Deliberately NOT `go-version-file: _node/go.mod` — same reason as the
+      # compute job above: a patch-level go directive would become an exact CI
+      # pin. `_node` is this repo's own checkout, so the version matches.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+
+      # setup-go's manifest can trail go.dev by a patch: see ci.yml.
+      - name: Use the newest Go patch
+        run: |
+          minor="$(go env GOVERSION | cut -d. -f1-2)"
+          tc="$(curl -fsSL --max-time 30 --retry 3 --proto '=https' 'https://go.dev/dl/?mode=json' | jq -r --arg m "$minor." '[.[].version | select(startswith($m))] | first')"
+          [[ "$tc" =~ ^go1\.[0-9]+\.[0-9]+$ ]] || { echo "::error::go.dev lists no supported $minor release"; exit 1; }
+          echo "GOTOOLCHAIN=$tc" >> "$GITHUB_ENV"
+
+      # The target is public, so it is read with no credential, and nothing is
+      # left in .git/config: the App token is minted only after the tool and
+      # the target's generator have run, and only the push step receives it.
+      - name: Checkout ${{ matrix.repo }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ env.BASE_BRANCH }}
+          path: _target
+          persist-credentials: false
+
+      - name: Apply
+        id: apply
+        working-directory: _node
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ inputs.tag }}
+          SKELETON: ${{ needs.compute.outputs.skeleton_digest }}
+          SKELETON_GPU: ${{ needs.compute.outputs.skeleton_digest_gpu }}
+          NODE_IMAGE: ${{ needs.compute.outputs.node_image }}
+        run: |
+          set -euo pipefail
+          # The tool's own -dry-run is deliberately NOT used here, even on a
+          # dry run. The checkout is ephemeral and nothing is pushed unless the
+          # PR step runs, so writing to it costs nothing — and it is what lets
+          # the git cross-check below and the diff in the job summary exist at
+          # all. `-dry-run` is for driving the tool by hand against a scratch
+          # clone. The workflow's dry_run gates the PUSH, which is the only
+          # irreversible step.
+          out="$(go run ./cmd/release-allowlist apply \
+            -target "$TARGET" -root "${GITHUB_WORKSPACE}/_target" \
+            -tag "$TAG" -skeleton "$SKELETON" -skeleton-gpu "$SKELETON_GPU" \
+            -image "$NODE_IMAGE")"
+          printf '%s\n' "$out" | tee -a "$GITHUB_OUTPUT"
+
+          # zerosignal generates its TypeScript trust lists from releases.go
+          # and osimages.go, and its CI fails while that file is stale, so the
+          # pull request has to carry both. This runs only when the tool changed
+          # something: regenerating on a no-op would dirty the tree whenever the
+          # base was already stale, and the git cross-check below would then
+          # fail against changed=false. The grep skips it on a base older than
+          # the generator, and follows the test if it moves to another file.
+          if [ "$out" = changed=true ] \
+              && grep -rqs '^func TestTrustListTwinVectors(' "${GITHUB_WORKSPACE}/_target/go/attest"; then
+            (cd "${GITHUB_WORKSPACE}/_target/go" && \
+              go test ./attest -run '^TestTrustListTwinVectors$' -update-trust-lists -count=1)
+            echo "regenerated=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The tool's own verdict and git's must agree. They can only disagree if
+      # the tool wrote somewhere unexpected, which is worth failing on rather
+      # than pushing.
+      - name: Cross-check against git
+        working-directory: _target
+        env:
+          CHANGED: ${{ steps.apply.outputs.changed }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then dirty=false; else dirty=true; fi
+          if [ "$dirty" != "$CHANGED" ]; then
+            echo "the tool reported changed=$CHANGED but the working tree is dirty=$dirty" >&2
+            git diff >&2
+            exit 1
+          fi
+          git --no-pager diff
+
+      # A GITHUB APP, NOT A PAT, AND THE DIFFERENCE IS THE WHOLE POINT OF THE
+      # BRANCH PROTECTION THIS PAIRS WITH.
+      #
+      # A fine-grained PAT acts as the user who minted it. So on a base branch
+      # whose ruleset grants bypass to repository admins, that PAT bypasses
+      # too, and the required review protecting the payer trust list protects
+      # nothing against the exact credential it is there to contain. There is
+      # no "this user but not their token" bypass.
+      #
+      # An app is a separate actor. Grant bypass to Repository admin and NOT
+      # to the app, and the admins keep their bypass while this job can only
+      # ever open a pull request. It also removes the PAT-expiry failure,
+      # which lands after the image is already public.
+      #
+      # Scoped to the one repository it writes, and to the two permissions
+      # the job uses, so widening the App's grant later does not widen this
+      # token. Minted fresh, ~1h lifetime, revoked by the action's own post
+      # step. Minted after every step that runs code, and on a dry run too, so
+      # a dry run still proves the key and the App's installation work.
+      - name: Mint a scoped token for ${{ matrix.repo }}
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.RELEASE_ALLOWLIST_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_ALLOWLIST_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ matrix.slug }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Values reach `run:` through env, never by direct interpolation: a git
+      # tag may contain `"`, backtick, `$`, `;`, `&` and `|`, so interpolating
+      # one into a shell script is an injection even though pushing a tag
+      # already requires write access.
+      - name: Already current
+        if: steps.apply.outputs.changed == 'false'
+        env:
+          REPO: ${{ matrix.repo }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          echo "### ${REPO}: already current" >> "$GITHUB_STEP_SUMMARY"
+          echo "No entry to add for \`${TAG}\`; no pull request opened." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dry run
+        if: steps.apply.outputs.changed == 'true' && inputs.dry_run
+        working-directory: _target
+        env:
+          REPO: ${{ matrix.repo }}
+        run: |
+          {
+            echo "### ${REPO}: dry run"
+            echo '```diff'
+            git --no-pager diff
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open the pull request
+        if: steps.apply.outputs.changed == 'true' && !inputs.dry_run
+        working-directory: _target
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ inputs.tag }}
+          NODE_IMAGE: ${{ needs.compute.outputs.node_image }}
+          SKELETON: ${{ needs.compute.outputs.skeleton_digest }}
+          SKELETON_GPU: ${{ needs.compute.outputs.skeleton_digest_gpu }}
+          REPO: ${{ matrix.repo }}
+          REGENERATED: ${{ steps.apply.outputs.regenerated }}
+        run: |
+          set -euo pipefail
+          branch="release/zs-node-${TAG}"
+
+          git config user.name  "zs-release-bot"
+          git config user.email "zs-release-bot@users.noreply.github.com"
+          git checkout -b "$branch"
+          git commit -am "tee: trust zs-node ${TAG}"
+          # Per-tag branch, force-pushed: re-running this workflow for the same
+          # tag must update the existing pull request rather than open a second.
+          # The token goes on this one command line, never into .git/config.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::${auth}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            push --force origin "$branch"
+
+          # Written to a file rather than a shell variable: a markdown table
+          # indented to match the surrounding YAML renders as a code block.
+          cat > /tmp/pr-body.md <<EOF
+          Adds \`${TAG}\` to the zs-node release trust lists.
+
+          | value | |
+          |---|---|
+          | compose skeleton (cpu) | \`${SKELETON}\` |
+          | compose skeleton (gpu, sealed_local) | \`${SKELETON_GPU}\` |
+          | node image | \`${NODE_IMAGE}\` |
+
+          Computed from \`node/deploy/dstack/docker-compose.yaml.example\` and
+          \`docker-compose.gpu.yaml.example\` as embedded in the tagged binary, by
+          \`zs-node\`'s release-allowlist workflow. Both shapes run the same node
+          image; they differ in whether the inference engine is a supervised child
+          process or a digest-pinned sidecar in the same measurement. A skeleton
+          digest usually does not move — an image-only entry is the normal case.
+
+          Merging is not delivery: zs-proxy, the browser client and other SDK
+          callers trust this release only after a protocol release and their pin
+          bumps. Until then they refuse every node running it, silently.
+          EOF
+
+          if [ "$REGENERATED" = true ]; then
+            cat >> /tmp/pr-body.md <<'EOF'
+
+          This PR also regenerates `ts/src/attest/trust-lists.ts` from the Go lists
+          (`TestTrustListTwinVectors`), so both SDKs' lists change together.
+          EOF
+          fi
+
+          case "$TAG" in
+            *-*)
+              cat >> /tmp/pr-body.md <<'EOF'
+
+          > **This is a PRERELEASE tag.** Merging adds it to the trust list shipped to
+          > every payer. There is no un-trust path short of another protocol release
+          > and pin bumps.
+          EOF
+              ;;
+          esac
+
+          # `gh pr edit` takes the PR as a POSITIONAL (number | url | branch);
+          # it has no --head. That flag exists on `gh pr list` only, and using
+          # it here fails under `set -e` on exactly the re-run this per-tag
+          # branch exists to serve — after the force-push has already landed.
+          if [ -n "$(gh pr list --repo "$REPO" --head "$branch" --json number --jq '.[].number')" ]; then
+            gh pr edit "$branch" --repo "$REPO" --body-file /tmp/pr-body.md
+            url=$(gh pr list --repo "$REPO" --head "$branch" --json url --jq '.[].url')
+          else
+            url=$(gh pr create --repo "$REPO" --base "$BASE_BRANCH" --head "$branch" \
+              --title "tee: trust zs-node ${TAG}" --body-file /tmp/pr-body.md)
+          fi
+          echo "### ${REPO}: $url" >> "$GITHUB_STEP_SUMMARY"

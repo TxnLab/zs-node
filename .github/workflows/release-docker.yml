@@ -1,0 +1,227 @@
+name: publish-public-docker-image
+
+# Publishes the PUBLIC multi-arch operator image to ghcr.io/txnlab/zs-node on a
+# version tag (v*). This is SEPARATE from main-image.yml (an amd64 image of
+# each main commit, tagged with its SHA). Both reuse the
+# SAME multi-stage Dockerfile (single source of truth for the image), so there's
+# no build-logic drift; this one just targets linux/amd64 + linux/arm64 and
+# pushes to the public registry with the release version stamped in.
+#
+# Only an admin can create a `v*` tag (the tag rulesets), so only an admin can
+# start this. It holds no secrets: GITHUB_TOKEN pushes the image, and the
+# allowlist job's App key lives in the `release` environment.
+
+on:
+  push:
+    tags: ["v*"]
+
+# Nothing by default; each job asks for what it uses.
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/txnlab/zs-node
+
+# Serialize runs for the same tag (a re-push / manual re-run) so they don't race
+# on the `:latest` push; distinct tags still run in parallel, each pushing its own
+# `:$TAG`. Never cancel an in-progress build — it may be mid-push.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # THE COMPOSE GATE RUNS BEFORE ANYTHING IS PUBLISHED, and the ordering is the
+  # point rather than a tidiness preference.
+  #
+  # It used to live only in the `allowlist` job, which `needs: docker` — so a
+  # stale ReleaseComposeSkeletonDigest was not discovered until the image had
+  # already been built, pushed and made public, burning the tag. Nothing else
+  # catches it earlier either: ci.yml triggers on `pull_request:` only, so a
+  # push straight to a branch runs no tests at all and the tag job is the first
+  # execution of anything.
+  #
+  # Thirty seconds here against a public image and a spent version number.
+  compose-gate:
+    name: Verify the embedded compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # A tag can sit on any commit, such as a branch's pre-squash commit, and
+      # this job is the first thing a tag runs, so such a tag stops here,
+      # before the image is built or published (`make release` refuses it for
+      # the binaries). The check runs from the tagged commit's own copy of this
+      # file, so it catches a mistake, not a writer who edits it out.
+      - name: Tagged commit is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${GITHUB_SHA}" --jq .status)"
+          case "$status" in
+            identical|behind) ;;
+            *) echo "::error::$GITHUB_REF_NAME is at $GITHUB_SHA, which is not on main (compare: $status)"; exit 1 ;;
+          esac
+      # Deliberately NOT `go-version-file: go.mod`. setup-go feeds the go
+      # directive to semver.satisfies as a RANGE, so a patch-level directive
+      # (`go 1.27.0`) matches that ONE patch and CI silently stops taking Go
+      # security releases. `1.27.x` accepts any patch; bump it when
+      # moving to a new minor.
+      # No module cache: a release restores nothing another run wrote.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+      # setup-go's manifest can trail go.dev by a patch: see ci.yml.
+      - name: Use the newest Go patch
+        run: |
+          minor="$(go env GOVERSION | cut -d. -f1-2)"
+          tc="$(curl -fsSL --max-time 30 --retry 3 --proto '=https' 'https://go.dev/dl/?mode=json' | jq -r --arg m "$minor." '[.[].version | select(startswith($m))] | first')"
+          [[ "$tc" =~ ^go1\.[0-9]+\.[0-9]+$ ]] || { echo "::error::go.dev lists no supported $minor release"; exit 1; }
+          echo "GOTOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - name: go test ./deploy/dstack/...
+        run: go test ./deploy/dstack/...
+
+  docker:
+    needs: compose-gate
+    name: Build + push multi-arch image
+    runs-on: ubuntu-latest
+    # Multi-arch buildx with an emulated arm64 leg; generous rather than tight,
+    # since a timeout here fails a tagged release.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    # The multi-arch INDEX digest, which is exactly what a compose `image:`
+    # pins and therefore what a payer's trusted_node_images list carries. It is
+    # knowable only here — the compose is embedded in the binary, so the binary
+    # is inside the image whose digest this is, and a compose naming it could
+    # only be a sha256 fixpoint. The committed compose carries the all-zeros
+    # placeholder for that reason, and `zs-node tee compose` substitutes the
+    # real value at emit time.
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # QEMU registers the arm64 emulator; the Go build itself cross-compiles on
+      # the native runner (Dockerfile uses $BUILDPLATFORM + $TARGETARCH), so this
+      # is mainly for the base-image/manifest handling.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Release vars
+        id: vars
+        # Strip the leading `v` from the tag so the stamped VERSION matches
+        # goreleaser's `{{ .Version }}` (v-stripped) — otherwise the Docker image
+        # would report `v1.2.3` while the brew/direct binaries report `1.2.3` for
+        # the same release. The image *tag* keeps the `v` (matches the git tag).
+        run: |
+          {
+            echo "commit=${GITHUB_SHA::7}"
+            echo "version=${GITHUB_REF_NAME#v}"
+            # Commit timestamp, not build time — SOURCE_DATE_EPOCH below. Derived
+            # from the tagged commit so it is a function of the SOURCE, which is
+            # the whole point: rebuilding the same tag next year must reproduce
+            # the same value (and therefore the same image digest).
+            echo "epoch=$(git log -1 --pretty=%ct "$GITHUB_SHA")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build + push (linux/amd64, linux/arm64)
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        # Reproducible image digest. Without this, every rebuild carries fresh
+        # wall-clock timestamps and produces a different digest from identical
+        # source — which would change the attested TEE measurement, since the
+        # operator compose pins this image by digest and the compose hash IS the
+        # measurement (docs/tee.md).
+        #
+        # BOTH parts are required; verified locally with two --no-cache builds:
+        #   SOURCE_DATE_EPOCH alone      → digests still differ
+        #   + rewrite-timestamp=true     → byte-identical OCI output
+        # `FROM scratch` does NOT exempt us from rewrite-timestamp, contrary to
+        # the intuition that it only matters for base-image layers.
+        #
+        # rewrite-timestamp rides `outputs` rather than `push: true` because the
+        # option belongs to the image exporter; `push: true` is just shorthand
+        # for `type=image,push=true` and cannot carry it. Tags still come from
+        # `tags:` below. Requires the docker-container driver (what
+        # setup-buildx-action creates) — the plain `docker` driver silently
+        # ignores SOURCE_DATE_EPOCH.
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.vars.outputs.epoch }}
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          # Replaces `push: true` — see the SOURCE_DATE_EPOCH note above.
+          outputs: type=image,push=true,rewrite-timestamp=true
+          # A PRERELEASE TAG MUST NOT TAKE `:latest`. The trigger is `v*`, which
+          # matches v1.2.3-alpha.1 and rc tags as happily as a final release, and
+          # `:latest` is what quick-start.md, installation.md and
+          # docs/operator-guide.md all tell an operator to pull — so without this
+          # guard cutting an alpha silently hands every fresh install a
+          # prerelease. Keyed on a `-` in the tag, which is exactly semver's
+          # prerelease separator. The versioned tag is always pushed.
+          tags: |
+            ${{ env.IMAGE }}:${{ github.ref_name }}
+            ${{ !contains(github.ref_name, '-') && format('{0}:latest', env.IMAGE) || '' }}
+          # OCI image labels. `org.opencontainers.image.source` is the signal GHCR
+          # reads to link a package to a repo, so the release image names this
+          # repository however and wherever it was built.
+          labels: |
+            org.opencontainers.image.source=https://github.com/txnlab/zs-node
+            org.opencontainers.image.description=Operator node for the ZeroSignal.ai private inference network
+            org.opencontainers.image.licenses=FSL-1.1-ALv2
+          build-args: |
+            VERSION=${{ steps.vars.outputs.version }}
+            COMMIT=${{ steps.vars.outputs.commit }}
+          # Skip the SLSA provenance/SBOM attestation manifests so the pushed tag
+          # is a clean 2-entry (amd64+arm64) manifest list — no "unknown/unknown"
+          # attestation entries that confuse `docker manifest inspect` / some UIs.
+          #
+          # ALSO REQUIRED FOR REPRODUCIBILITY — do not flip this on without
+          # re-verifying. The provenance attestations embed build wall-clock time
+          # and are NOT covered by SOURCE_DATE_EPOCH / rewrite-timestamp, so with
+          # them enabled two identical builds produce different index digests
+          # even though the amd64/arm64 image manifests themselves match
+          # byte-for-byte. Measured: provenance on → indexes differ; off →
+          # bit-for-bit identical.
+          provenance: false
+
+  # Open the zerosignal pull request that teaches both SDKs (and through them
+  # zs-proxy and the browser client) to trust this release. Runs AFTER the
+  # image exists, because the image digest is half
+  # of what it publishes. A failure here is loud and costs nothing — the image
+  # is already pushed — which is why it is not `continue-on-error`.
+  #
+  # The App credentials are named one by one rather than `secrets: inherit`, so
+  # the called workflow sees these two and nothing else. Where they are
+  # secrets of the `release` environment, the called job reads them from there
+  # and these pass nothing.
+  allowlist:
+    needs: docker
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-allowlist.yml
+    with:
+      tag: ${{ github.ref_name }}
+      image_digest: ${{ needs.docker.outputs.digest }}
+    secrets:
+      RELEASE_ALLOWLIST_CLIENT_ID: ${{ secrets.RELEASE_ALLOWLIST_CLIENT_ID }}
+      RELEASE_ALLOWLIST_APP_PRIVATE_KEY: ${{ secrets.RELEASE_ALLOWLIST_APP_PRIVATE_KEY }}

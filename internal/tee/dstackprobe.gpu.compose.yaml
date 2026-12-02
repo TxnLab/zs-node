@@ -1,0 +1,232 @@
+# Compose for the Phala / dstack GPU probe — Stage B.
+#
+# THIS FILE IS THE MEASURED ARTIFACT for the GPU run, exactly as
+# dstackprobe.compose.yaml is for the CPU run. dstack wraps it into
+# app-compose.json and extends the hash of that into RTMR3, so every byte here
+# is part of the workload identity a payer would verify.
+#
+# WHY A SECOND FILE RATHER THAN A FLAG ON THE FIRST. The engine service here
+# declares an nvidia device reservation, and on a host with no nvidia runtime
+# docker refuses to start the service at all ("could not select device driver").
+# Putting that block in the CPU artifact would break every ordinary run and the
+# whole local rehearsal, to serve a run that happens a handful of times. The two
+# files also answer different questions now: check 16 (does dstack accept a
+# second service on a shared netns) is ANSWERED — captured 2026-08-31
+# — so the CPU artifact keeps the cheap
+# stand-in that proves it, and this one spends the answer on a real engine.
+#
+# THE COST OF THE SPLIT is drift: two documents describing one deployment shape.
+# TestDstackProbeComposeFilesAgree (dstackprobe_compose_test.go, deliberately
+# UNTAGGED so `make test` runs it) pins the parts that must stay identical (the
+# probe service's mounts, port, grace period and env keys), so a change to one
+# that forgets the other fails on a laptop rather than on a $4.80/hr CVM.
+#
+# Deployed by dstackprobe.sh with EXPECT_GPU=1.
+
+services:
+  dstackprobe:
+    # Pinned by digest at deploy time by dstackprobe.sh — a floating tag would
+    # make compose_hash move under us and defeat check 2.
+    image: ${PROBE_IMAGE}
+
+    # WITHOUT THIS THE PROBE ANSWERS NOTHING. dstack does not inject the
+    # guest-agent socket automatically; every attestation call in the probe goes
+    # through it, and its absence is the single most likely first-run failure.
+    # TestDS_SocketAndVersion fails with this exact hint.
+    volumes:
+      - /var/run/dstack.sock:/var/run/dstack.sock
+      - probe-state:/data
+
+    ports:
+      - "9090:9090"
+
+    # Check 9. Deliberately ABOVE the node's 350s drain default so that a match
+    # proves the operator controls the window rather than proving the default
+    # happens to fit. Measured on CPU: the platform kills at ~180s regardless,
+    # which is the real constraint. Kept identical here so the GPU run does not
+    # silently measure a different window.
+    stop_grace_period: 400s
+
+    environment:
+      - ZS_DS_PROBE_CANARY=${ZS_DS_PROBE_CANARY}
+      - ZS_DS_SERVE_FOR=${ZS_DS_SERVE_FOR:-45m}
+      - ZS_DS_EXPECT_GPU=${ZS_DS_EXPECT_GPU:-}
+      - ZS_DS_COMPOSE_PATH=${ZS_DS_COMPOSE_PATH:-}
+      - ZS_DS_EXPECT_OS_IMAGE=${ZS_DS_EXPECT_OS_IMAGE:-}
+      - ZS_DS_EXPECT_SIDECAR=${ZS_DS_EXPECT_SIDECAR:-}
+      # Check 17. The model the engine must load and serve. Empty skips the
+      # whole engine check rather than failing it, so this file is still
+      # deployable for a GPU-only question with no inference in it.
+      - ZS_DS_ENGINE_MODEL=${ZS_DS_ENGINE_MODEL:-}
+
+    restart: "no"
+
+  # Check 17 — the GPU rung's engine, for real this time.
+  #
+  # The CPU artifact's dsengine is a stand-in that proves the NAMESPACE is
+  # shared. This one spends that answer: a real inference engine, its own
+  # process, its own measured image digest, reachable only at 127.0.0.1. That is
+  # the shape proposed for a real attested node, and
+  # the reason it matters is that Kronk's /kronk/models/integrity digest is
+  # produced by a binary inside the measurement — which is what turns a
+  # self-reported field into evidence.
+  dsengine:
+    # A DIFFERENT image from the probe, which the CPU artifact deliberately
+    # avoids. That ambiguity ("did the platform refuse the compose, or did the
+    # second pull fail?") is affordable here only because check 16 already
+    # answered the first half — on this run a dsengine that never starts means
+    # the pull or the device reservation failed, and `phala logs` says which.
+    image: ${ENGINE_IMAGE}
+
+    # Unchanged from the CPU artifact and still load-bearing. A service in
+    # another service's network namespace may not declare `ports:` — docker
+    # compose rejects the combination — so the engine is unreachable from the
+    # gateway by construction rather than by policy, and the node's existing
+    # "in-CVM engine lives on 127.0.0.1" rule holds without being widened.
+    network_mode: "service:dstackprobe"
+
+    # No dstack socket, deliberately. The engine has no attestation role; its
+    # measurement is its image digest in THIS document, which is the whole
+    # argument for the sidecar shape over a linked library.
+    volumes:
+      # Weights land here. Phala's disk is encrypted and survives both a restart
+      # and an in-place update (KMS key derivation is keyed on app_id, not
+      # compose_hash), so the multi-GB download happens once — the property
+      # Confidential Space cannot offer and the reason §6.2's "re-pull on every
+      # boot" envelope does not apply on this platform.
+      - kronk-data:/kronk
+
+    environment:
+      # The image ships 0.0.0.0. In a shared netns 127.0.0.1 is both sufficient
+      # and stricter, and it makes the address the probe dials literally the one
+      # a real node's base_url would carry.
+      - KRONK_WEB_API_HOST=127.0.0.1:11435
+      # Kronk gates /kronk/models AND /kronk/models/integrity behind the same
+      # admin grant under every mode but `open`, so check 17 needs `open` to read
+      # the weights digest at all. Safe ONLY because this service publishes no
+      # port: the gateway cannot reach it, and nothing outside the CVM can.
+      # A production node makes this OUR choice rather than the operator's by
+      # baking it into the measured document, exactly as here.
+      - KRONK_AUTHORIZATION_MODE=open
+      # PINNED, NOT AUTO-DETECTED, and this one was learned the cheap way.
+      # Kronk picks its native runtime at startup ("select-host-runtime") and
+      # the choice is silent — it logs one INFO line and carries on. Measured in
+      # the 2026-09-01 CPU rehearsal it chose `vulkan` on a box with no Vulkan
+      # device, loaded that library bundle happily, and then panicked on the
+      # first FFI call inside llama.ContextDefaultParams: a nil-pointer deref
+      # surfacing as HTTP 500 `internal` on /v1/chat/completions, minutes after
+      # a clean boot and a successful model pull. Nothing before that request
+      # said anything was wrong.
+      #
+      # The same mis-selection on an H200 CVM would burn the GPU window on a
+      # failure that looks like the model, the device reservation, or CC mode —
+      # anything but the engine's own runtime pick. An explicit value is strict
+      # (Kronk does no substitution on it), so a wrong pin fails at startup
+      # where the engine log says so, rather than at first inference.
+      - KRONK_PROCESSOR=cuda
+      # KRONK_LIB_VERSION IS DELIBERATELY UNSET, and pinning it here breaks the
+      # run. Checked 2026-09-24 against v1.32.7.
+      #
+      # The engine's baked default is a full `<tag>@sha256:<manifest-digest>`
+      # pin, the bundle ships in the image, and verification is on by default
+      # and FAIL-CLOSED. A tag that predates the digest manifests (b10639, for
+      # one) has nothing to verify against, so pinning it makes the engine
+      # refuse to start rather than merely skip a check.
+      #
+      # If a bump ever needs forcing, carry the full pin from
+      # https://hybridgroup.github.io/llama-cpp-builder/version.json, never a
+      # bare tag — and verify it with `GET /kronk/libs/installs` plus one real
+      # completion, which is exactly what check 17 does. b10751 installed
+      # cleanly and then aborted inside load_tensors with
+      # `GGML_ASSERT(!ml.no_alloc) failed`; newer llama.cpp is not automatically
+      # compatible with the yzma bindings in a given image.
+      # Gated HF repos only. Delivered encrypted and substituted AFTER hashing,
+      # so the VALUE is not measured — but the KEY is, which is why adding this
+      # line moves compose_hash and earlier captures no longer compare.
+      - KRONK_HF_TOKEN=${KRONK_HF_TOKEN:-}
+
+    # THE OPEN QUESTION THIS FILE EXISTS TO CLOSE:
+    # what does a GPU workload need in the compose to
+    # reach the device? Phala's own vLLM template uses exactly this block and no
+    # `runtime: nvidia`, so that is what gets tested first. If the device is
+    # absent inside the container, TestDS_GPU still answers the attestation half
+    # and `nvidia-smi` in the engine's log says which layer dropped it.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+    restart: "no"
+
+  # GPU CC mode: the half of check 7 that the probe container cannot answer.
+  #
+  # TestDS_GPU runs `nvidia-smi conf-compute` itself, but the probe container
+  # reserves no device, so on a GPU run it can only report the binary missing,
+  # which is what the 2026-09-01 run recorded.
+  # Nothing ever looked for nvidia-smi inside dsengine, and Kronk never calls
+  # it. So it is unknown whether dstack's nvidia runtime mounts the driver
+  # tools into a container at all. This service tests that. It reserves the
+  # device with `utility` named explicitly (the capability under which the
+  # container toolkit bind-mounts the host's nvidia-smi) and reports what it
+  # finds. If the binary is still absent, the dev:/bin: lines show which layer
+  # dropped it.
+  #
+  # Reuses the engine image rather than a CUDA base because dstackprobe.sh
+  # already resolves that one to a digest and the CVM already pulls it, so this
+  # service adds no new image reference to pin. Adding the service moves this
+  # file's compose_hash, so GPU captures from before it do not compare with
+  # captures after. It runs once, prints, and exits; read its log with
+  # `dstackprobe.sh gpucclogs`.
+  #
+  # The output is the guest driver's own report. On a production image that
+  # driver is inside the dm-verity rootfs that os-image-hash pins, so what
+  # produced the report is measured. It is still not NVIDIA-signed evidence;
+  # that would be AttestGpu, which no 0.5.x agent serves.
+  dsgpucc:
+    image: ${ENGINE_IMAGE}
+    network_mode: "none"
+    # Root, because the image's default user is the unprivileged `kronk`, and a
+    # conf-compute getter refusing it would waste a paid run on "Insufficient
+    # Permissions". The cost is small: this service has no network and no
+    # dstack socket.
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    # `$$` because compose interpolates `$` itself. `-f` reports the CC MODE and
+    # `-grs` the READY STATE. These are separate questions: a GPU in CC mode
+    # accepts no work until something sets ready state, so on a run where the
+    # engine served inference, `-f` ON means something in the guest set ready
+    # state. That may be an attestation step or a bare `-srs 1`; this output
+    # cannot tell which. `-grs` is read once at container start, with no
+    # ordering against the rest of boot, so `not-ready` here can still precede
+    # a later set.
+    command:
+      - |
+        if ! command -v nvidia-smi >/dev/null 2>&1; then
+          echo "DS_GPUCC nvidia-smi=ABSENT NVIDIA_DRIVER_CAPABILITIES=$${NVIDIA_DRIVER_CAPABILITIES:-unset}"
+          ls -l /dev/nvidia* 2>&1 | sed 's/^/DS_GPUCC dev: /'
+          ls -l /usr/bin/nvidia* /usr/local/nvidia/bin 2>&1 | sed 's/^/DS_GPUCC bin: /'
+          exit 1
+        fi
+        run() { nvidia-smi "$$@" 2>&1 | sed "s|^|DS_GPUCC [$$*] |"; }
+        run --query-gpu=name,driver_version,vbios_version --format=csv,noheader
+        run conf-compute -f
+        run conf-compute -e
+        run conf-compute -d
+        run conf-compute -grs
+        run conf-compute -h
+        nvidia-smi -q 2>&1 | grep -iE -A4 'confidential|conf comp' | sed 's/^/DS_GPUCC [-q] /'
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, utility]
+    restart: "no"
+
+volumes:
+  probe-state: {}
+  kronk-data: {}

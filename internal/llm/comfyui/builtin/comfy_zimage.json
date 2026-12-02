@@ -1,0 +1,140 @@
+{
+  "76": {
+    "inputs": {
+      "filename_prefix": "z-image-turbo",
+      "images": [
+        "30:43",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "Save Image"
+    }
+  },
+  "30:47": {
+    "inputs": {
+      "shift": 3,
+      "model": [
+        "30:46",
+        0
+      ]
+    },
+    "class_type": "ModelSamplingAuraFlow",
+    "_meta": {
+      "title": "ModelSamplingAuraFlow"
+    }
+  },
+  "30:42": {
+    "inputs": {
+      "conditioning": [
+        "30:45",
+        0
+      ]
+    },
+    "class_type": "ConditioningZeroOut",
+    "_meta": {
+      "title": "ConditioningZeroOut"
+    }
+  },
+  "30:46": {
+    "inputs": {
+      "unet_name": "z_image_turbo_bf16.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "Load Diffusion Model"
+    }
+  },
+  "30:39": {
+    "inputs": {
+      "clip_name": "qwen_3_4b.safetensors",
+      "type": "lumina2",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Load CLIP"
+    }
+  },
+  "30:40": {
+    "inputs": {
+      "vae_name": "ae.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE"
+    }
+  },
+  "30:41": {
+    "inputs": {
+      "width": {{ .Width }},
+      "height": {{ .Height }},
+      "batch_size": {{ .BatchSize }}
+    },
+    "class_type": "EmptySD3LatentImage",
+    "_meta": {
+      "title": "EmptySD3LatentImage"
+    }
+  },
+  "30:43": {
+    "inputs": {
+      "samples": [
+        "30:44",
+        0
+      ],
+      "vae": [
+        "30:40",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "30:45": {
+    "inputs": {
+      "text": {{ .Prompt | toJSON }},
+      "clip": [
+        "30:39",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP Text Encode (Prompt)"
+    }
+  },
+  "30:44": {
+    "inputs": {
+      "seed": {{ .Seed }},
+      "steps": {{ .Steps }},
+      "cfg": {{ .CFG }},
+      "sampler_name": "res_multistep",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "30:47",
+        0
+      ],
+      "positive": [
+        "30:45",
+        0
+      ],
+      "negative": [
+        "30:42",
+        0
+      ],
+      "latent_image": [
+        "30:41",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "KSampler"
+    }
+  }
+}

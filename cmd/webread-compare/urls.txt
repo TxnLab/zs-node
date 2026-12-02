@@ -1,0 +1,12 @@
+# server-rendered article / docs
+https://go.dev/blog/go1.22
+https://en.wikipedia.org/wiki/Algorand
+https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Type
+# heavy boilerplate / news
+https://arstechnica.com/gadgets/2024/01/nvidia-rtx-4080-super-review/
+# client-rendered SPA — expect both thin
+https://excalidraw.com
+# spec-ish long doc
+https://datatracker.ietf.org/doc/html/rfc6598
+# github readme (SSR)
+https://github.com/algorand/go-algorand-sdk

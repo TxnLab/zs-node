@@ -3,10 +3,10 @@
 The operator node for the [ZeroSignal](https://zerosignal.ai) private inference
 network.
 
-This repository hosts the **prebuilt release binaries** for `zs-node`. The
+This repository holds the `zs-node` source and its signed release binaries. The
 binaries on the [Releases](https://github.com/txnlab/zs-node/releases) page are
 the canonical downloads for Homebrew, Scoop, direct install, and the public
-Docker image.
+Docker image. To build from source, see [Building from source](#building-from-source).
 
 ## How it works
 
@@ -34,7 +34,7 @@ economics — live in the operator guide at
 
 1. **Register** as an operator with your owner wallet via the ZeroSignal
    dashboard — this returns the `operator_id` you put in the config. See
-   [Registering on-chain](https://docs.zerosignal.ai/operators/registration).
+   [Registering on-chain](https://docs.zerosignal.ai/running-a-node/registration).
 2. **Install** `zs-node` (below).
 3. **Configure** a `config.yaml` (backend, models, pricing, `operator_id`) and
    supply your signing mnemonic via the environment — see
@@ -84,7 +84,7 @@ docker run -d --name zs-node --restart unless-stopped \
   -e NODE_SERVER_PRIVATE_LISTEN=:9091 \
   -e OPERATOR_SIGNING_MNEMONIC="word1 word2 … word25" \
   -e NODE_LLM_OPENAI_API_KEY=sk-... \
-  -e NODE_HAYAI_SETTLEMENT_DB_PATH=/app/data/settlement.db \
+  -e NODE_ZS_SETTLEMENT_DB_PATH=/app/data/settlement.db \
   -v /etc/zerosignal/config.yaml:/app/config.yaml:ro \
   -v zs-node-data:/app/data \
   ghcr.io/txnlab/zs-node:latest --config /app/config.yaml
@@ -121,7 +121,9 @@ OPERATOR_SIGNING_MNEMONIC="word1 word2 … word25"
 NODE_LLM_OPENAI_API_KEY=sk-...
 ```
 
-Config keys, provider setup (vLLM / llama.cpp / LM Studio / Vertex AI), pricing,
+`zs-node init` interrogates your backend and writes a commented `config.yaml` for
+it; [`config.example.yaml`](./config.example.yaml) is the full annotated
+reference. Provider setup (vLLM / llama.cpp / LM Studio / Vertex AI), pricing,
 TLS, and on-chain registration are all covered in the operator guide:
 **[docs.zerosignal.ai/operators](https://docs.zerosignal.ai/operators)**.
 
@@ -143,6 +145,33 @@ the OS supervisor owns the process from there (`systemctl status zs-node` /
 `journalctl -u zs-node -f`). On first Linux run it drops a `0600` secrets template
 at `/etc/zerosignal/secrets.env` for your mnemonic, then stops so you can fill it
 in before the service starts.
+
+## Building from source
+
+```sh
+go build -trimpath -o zs-node .   # or: make zs-node   → out/zs-node
+go test ./...
+```
+
+Requires Go 1.27. The wire protocol, envelope crypto, ticket and receipt
+signatures and the escrow bindings live in the
+[ZeroSignal protocol module](https://github.com/TxnLab/zerosignal)
+(`github.com/TxnLab/zerosignal/go`); this module is the node daemon, its
+backends, settlement and the operator CLI around it.
+
+Payers that require a TEE route only to nodes running a published release
+image, because those image digests are what their trust lists carry. A node you
+build yourself serves every other request.
+
+[`DEVELOPMENT.md`](./DEVELOPMENT.md) is the developer reference (HTTP surface,
+request flow, settlement, configuration internals), [`docs/`](./docs) holds the
+long-form operator and TEE guides, and [`RELEASE.md`](./RELEASE.md) covers
+signing and releasing.
+
+## Contributing and security
+
+See [`CONTRIBUTING.md`](./CONTRIBUTING.md). Report a vulnerability privately as
+[`SECURITY.md`](./SECURITY.md) describes, not in a public issue.
 
 ## License
 
