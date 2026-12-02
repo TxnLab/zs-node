@@ -1,4 +1,10 @@
-# syntax = docker/dockerfile:1-experimental
+# syntax = docker/dockerfile:1-experimental@sha256:600e5c62eedff338b3f7a0850beb7c05866e0ef27b2d2e8c02aa468e78496ff5
+
+# THE FRONTEND IS PINNED BY DIGEST for the same reason as the base image below:
+# it turns this file into the build graph, so a re-pointed tag could change the
+# image digest from identical source. The digest is what `1-experimental`
+# resolved to on 2026-12-02 (frontend 1.2.1), so pinning it changes nothing
+# today. Refresh it deliberately, as a reviewable commit.
 
 # --platform=$BUILDPLATFORM pins the builder to the NATIVE runner arch so the Go
 # toolchain runs un-emulated and cross-compiles to the target (see the build RUN
@@ -16,6 +22,7 @@
 #     below, so it is part of the published image digest — meaning an upstream
 #     alpine ca-certificates package update would change the image digest, and
 #     therefore the attested TEE measurement, with NO source change at all.
+#     The pin fixes the file's bytes; the touch below fixes its mtime.
 #
 # Refresh deliberately (`docker buildx imagetools inspect golang:1.27-alpine`),
 # as a reviewable commit — never implicitly at build time.
@@ -24,6 +31,16 @@
 # resolve against it on whichever arch the runner is.
 FROM --platform=$BUILDPLATFORM golang@sha256:eb61c3873c97416fff0116553fff65d67a3549f72e11d9758849a689cdd8b523 AS builder
 RUN apk --no-cache add ca-certificates git
+
+# PIN THE CA BUNDLE'S MTIME, or the image digest depends on the builder's arch.
+# The final stage copies this file, and COPY keeps its mtime. rewrite-timestamp
+# (release-docker.yml) clamps only timestamps LATER than SOURCE_DATE_EPOCH, so
+# the base image's older mtime survives into the layer, and that mtime differs
+# between the amd64 and arm64 variants of the pinned image. Since this stage
+# runs on $BUILDPLATFORM, rebuilding a release with an arm64 BuildKit produced
+# a different image digest from the amd64 release runner, from identical
+# source. Epoch 0 is the same on every builder.
+RUN touch -d @0 /etc/ssl/certs/ca-certificates.crt
 
 # GOTOOLCHAIN=local forbids Go from downloading and switching to a newer
 # toolchain than the one baked into the image. Without it the `go` directive in
@@ -83,7 +100,8 @@ WORKDIR /app
 #
 # This file is a NON-SOURCE INPUT to the published image: its bytes come from
 # the builder's alpine package state, not from this repo. The digest pin on the
-# builder base is what makes it deterministic — see the FROM comment above.
+# builder base fixes its bytes and the builder's touch fixes its mtime — see
+# both comments above.
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /out/zs-node /app/zs-node
 

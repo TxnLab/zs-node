@@ -91,8 +91,11 @@ zs-node doctor --config config.yaml --no-chain
 # 2. Write the measured artifact with that config in its NODE_CONFIG_YAML block
 #    and the PUBLISHED release digest — the same digest for every operator —
 #    resolved from the registry for you. The image is built reproducibly in CI,
-#    so anyone can rebuild the tag and confirm. Use --image <ref> instead if
-#    this machine cannot reach ghcr.io.
+#    so anyone can rebuild the tag and confirm: use release-docker.yml's
+#    settings (SOURCE_DATE_EPOCH, rewrite-timestamp, provenance off) and
+#    BuildKit image in a fresh builder, and for v0.38.0 and earlier run
+#    BuildKit as linux/amd64, like the release runner. Use --image <ref>
+#    instead if this machine cannot reach ghcr.io.
 zs-node tee compose --config config.yaml
 
 #    After a config change, re-run the same command: the block is replaced and
