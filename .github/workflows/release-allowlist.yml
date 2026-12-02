@@ -123,7 +123,7 @@ jobs:
       # branch of the same name can't stand in for the tag: actions/checkout
       # resolves a bare name to a branch first. A tag that does not exist fails
       # here, loudly, instead of producing a plausible wrong value.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
@@ -134,7 +134,7 @@ jobs:
       # security releases. `1.27.x` accepts any patch; bump it when
       # moving to a new minor. No module cache: a release restores nothing
       # another run wrote.
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
           cache: false
@@ -220,7 +220,7 @@ jobs:
       # one reviewed at this tag rather than whatever is on the branch a
       # dispatch happened to run from.
       - name: Checkout zs-node (for the tool)
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag }}
           path: _node
@@ -229,7 +229,7 @@ jobs:
       # Deliberately NOT `go-version-file: _node/go.mod` — same reason as the
       # compute job above: a patch-level go directive would become an exact CI
       # pin. `_node` is this repo's own checkout, so the version matches.
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
           cache: false
@@ -246,7 +246,7 @@ jobs:
       # left in .git/config: the App token is minted only after the tool and
       # the target's generator have run, and only the push step receives it.
       - name: Checkout ${{ matrix.repo }}
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ matrix.repo }}
           ref: ${{ env.BASE_BRANCH }}
@@ -329,7 +329,7 @@ jobs:
       # a dry run still proves the key and the App's installation work.
       - name: Mint a scoped token for ${{ matrix.repo }}
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RELEASE_ALLOWLIST_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_ALLOWLIST_APP_PRIVATE_KEY }}
