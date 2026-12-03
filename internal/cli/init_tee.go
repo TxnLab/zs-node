@@ -72,9 +72,9 @@ type teeUpstream struct {
 // when base serves none (it is not a Tinfoil router).
 type routerMapFetcher func(ctx context.Context, baseURL string) (*upstreamattest.TinfoilRouterMap, error)
 
-// enclaveConfigFetcher reads a model enclave's tinfoil-config.yml at a
-// release.
-type enclaveConfigFetcher func(ctx context.Context, repo, tag string) ([]byte, error)
+// enclaveConfigFetcher reads the config a router map entry names for a model
+// enclave.
+type enclaveConfigFetcher func(ctx context.Context, e upstreamattest.TinfoilRouterEntry) ([]byte, error)
 
 // fetchTinfoilRouterMap GETs the map from the base URL's host root. It is
 // read unpinned: init only uses it to fill require_model_repos and sources,
@@ -108,24 +108,47 @@ var (
 	tinfoilTagRef     = regexp.MustCompile(`^[A-Za-z0-9_.+-]+$`)
 )
 
-// fetchTinfoilEnclaveConfig reads tinfoil-config.yml from the enclave's
-// repository at that release's tag.
-func fetchTinfoilEnclaveConfig(ctx context.Context, repo, tag string) ([]byte, error) {
-	u, err := tinfoilEnclaveConfigURL(repo, tag)
+// fetchTinfoilEnclaveConfig reads the enclave config the entry names.
+func fetchTinfoilEnclaveConfig(ctx context.Context, e upstreamattest.TinfoilRouterEntry) ([]byte, error) {
+	u, err := tinfoilEnclaveConfigURL(e)
 	if err != nil {
 		return nil, err
 	}
 	return getCapped(ctx, u, 1<<20)
 }
 
-func tinfoilEnclaveConfigURL(repo, tag string) (string, error) {
-	owner, name, ok := strings.Cut(repo, "/")
+// tinfoilEnclaveConfigURL is, for a config-registry project, its file in
+// tinfoilsh/inference's model-configs on the default branch, and otherwise
+// tinfoil-config.yml in the entry's repository at its tag.
+//
+// The default branch, because a registry revision is not a git ref there: the
+// file may be newer than the revision serving. The source is all init takes
+// from it, with the Hugging Face revision dropped, and it is a proposal the
+// operator attests by serving it, as lookUpTEEUpstream says.
+func tinfoilEnclaveConfigURL(e upstreamattest.TinfoilRouterEntry) (string, error) {
 	// "." and ".." match the charsets but walk the URL path.
 	ref := func(re *regexp.Regexp, s string) bool { return re.MatchString(s) && s != "." && s != ".." }
-	if !ok || !ref(tinfoilReleaseRef, owner) || !ref(tinfoilReleaseRef, name) || !ref(tinfoilTagRef, tag) {
-		return "", fmt.Errorf("release %s@%s is not a repository and tag", repo, tag)
+	if e.Project != "" {
+		name, ok := strings.CutPrefix(e.Project, upstreamattest.TinfoilRegistryOwner+"/")
+		if !ok || !ref(tinfoilReleaseRef, name) {
+			return "", fmt.Errorf("project %s is not %s/<name>", e.Project, upstreamattest.TinfoilRegistryOwner)
+		}
+		return "https://raw.githubusercontent.com/tinfoilsh/inference/main/model-configs/" + name + ".json", nil
 	}
-	return "https://raw.githubusercontent.com/" + owner + "/" + name + "/" + url.PathEscape(tag) + "/tinfoil-config.yml", nil
+	owner, name, ok := strings.Cut(e.Repo, "/")
+	if !ok || !ref(tinfoilReleaseRef, owner) || !ref(tinfoilReleaseRef, name) || !ref(tinfoilTagRef, e.Tag) {
+		return "", fmt.Errorf("release %s@%s is not a repository and tag", e.Repo, e.Tag)
+	}
+	return "https://raw.githubusercontent.com/" + owner + "/" + name + "/" + url.PathEscape(e.Tag) + "/tinfoil-config.yml", nil
+}
+
+// tinfoilEntryLabel names where an entry's config comes from, for the
+// operator.
+func tinfoilEntryLabel(e upstreamattest.TinfoilRouterEntry) string {
+	if e.Project != "" {
+		return e.Project + "@" + e.Revision
+	}
+	return e.Repo + "@" + e.Tag
 }
 
 func getCapped(ctx context.Context, target string, limit int64) ([]byte, error) {
@@ -160,10 +183,10 @@ func getCapped(ctx context.Context, target string, limit int64) ([]byte, error) 
 // enclaves read to the operator's --models.
 //
 // A Tinfoil router's ids are its own short names, which name no repository,
-// so without this the provenance gate drops every one of them. The
-// tinfoil-config.yml at the release the map names is the file Tinfoil's release
-// measures into that enclave, and it names the Hugging Face repository the
-// enclave loads. It is read from GitHub unverified: like the wizard's Hugging
+// so without this the provenance gate drops every one of them. The config the
+// map's entry names (tinfoilEnclaveConfigURL) is the one measured into that
+// enclave, and it names the Hugging Face repository the enclave loads. It is
+// read from GitHub unverified: like the wizard's Hugging
 // Face lookup, it proposes a source the operator attests by serving it. The
 // revision it pins is left off: it moves with every Tinfoil release and the
 // config would not.
@@ -183,24 +206,23 @@ func lookUpTEEUpstream(ctx context.Context, p *prompter, rep *probe.Report, base
 	for i := range rep.Models {
 		pm := &rep.Models[i]
 		entry, mapped := m.Models[pm.ID]
-		if !mapped || entry.Repo == "" || provenance.IsWellFormedRef(pm.Source) ||
+		if !mapped || entry.Identity() == "" || provenance.IsWellFormedRef(pm.Source) ||
 			pm.Embedding || pm.UnservableAsChat() || (len(models) > 0 && !slices.Contains(models, pm.ID)) {
 			continue
 		}
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			src, err := enclaveSource(ctx, fetchConfig, pm.ID, entry.Repo, entry.Tag)
+			src, err := enclaveSource(ctx, fetchConfig, pm.ID, entry)
 			mu.Lock()
 			defer mu.Unlock()
-			// %q: the repo and tag are the router's, unvetted, and reach a
-			// terminal.
+			// %q: the label is the router's, unvetted, and reaches a terminal.
 			if err != nil {
-				p.printf("  %s: no source from %q at %q: %v\n", pm.ID, entry.Repo, entry.Tag, err)
+				p.printf("  %s: no source from %q: %v\n", pm.ID, tinfoilEntryLabel(entry), err)
 				return
 			}
 			pm.Source = src
-			p.printf("  %s: source %s, from tinfoil-config.yml in %q at %q\n", pm.ID, src, entry.Repo, entry.Tag)
+			p.printf("  %s: source %s, from the enclave config of %q\n", pm.ID, src, tinfoilEntryLabel(entry))
 		})
 	}
 	wg.Wait()
@@ -210,8 +232,10 @@ func lookUpTEEUpstream(ctx context.Context, p *prompter, rep *probe.Report, base
 // enclaveSource is the "hf:org/model" the enclave's config loads for id: the
 // entry named id, or the only entry, since an enclave serving one model
 // serves it under whatever id the router gives it.
-func enclaveSource(ctx context.Context, fetch enclaveConfigFetcher, id, repo, tag string) (string, error) {
-	raw, err := fetch(ctx, repo, tag)
+//
+// The registry's configs are JSON, which yaml.Unmarshal reads too.
+func enclaveSource(ctx context.Context, fetch enclaveConfigFetcher, id string, e upstreamattest.TinfoilRouterEntry) (string, error) {
+	raw, err := fetch(ctx, e)
 	if err != nil {
 		return "", err
 	}
@@ -222,7 +246,7 @@ func enclaveSource(ctx context.Context, fetch enclaveConfigFetcher, id, repo, ta
 		} `yaml:"models"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return "", fmt.Errorf("tinfoil-config.yml: %w", err)
+		return "", fmt.Errorf("enclave config: %w", err)
 	}
 	hf := ""
 	for _, e := range doc.Models {
@@ -236,7 +260,7 @@ func enclaveSource(ctx context.Context, fetch enclaveConfigFetcher, id, repo, ta
 	hf, _, _ = strings.Cut(hf, "@")
 	src := provenance.RefPrefix + hf
 	if hf == "" || !provenance.IsWellFormedRef(src) {
-		return "", fmt.Errorf("tinfoil-config.yml names no Hugging Face repository for %s", id)
+		return "", fmt.Errorf("the enclave config names no Hugging Face repository for %s", id)
 	}
 	return src, nil
 }
@@ -301,9 +325,10 @@ func applyTEE(plan *configPlan, explicitModels bool) error {
 	return nil
 }
 
-// tinfoilRepos is require_model_repos for the plan's text models, read off
-// the router's map. A model the map lacks would fail the node's startup, so it
-// is dropped with a note, or refused when the operator named it.
+// tinfoilRepos is require_model_repos for the plan's text models: each one's
+// enclave identity (TinfoilRouterEntry.Identity), read off the router's map.
+// A model the map lacks would fail the node's startup, so it is dropped with
+// a note, or refused when the operator named it.
 func tinfoilRepos(plan *configPlan, m *upstreamattest.TinfoilRouterMap, explicitModels bool) ([]string, error) {
 	var repos, dropped []string
 	kept := plan.Models[:0:0]
@@ -313,20 +338,28 @@ func tinfoilRepos(plan *configPlan, m *upstreamattest.TinfoilRouterMap, explicit
 			continue
 		}
 		entry, ok := m.Models[pm.ID]
-		if !ok || entry.Repo == "" {
+		id := entry.Identity()
+		if !ok || id == "" {
 			dropped = append(dropped, strconv.Quote(pm.ID))
 			continue
 		}
-		// The repo is the router's, read unpinned, and is written into the
-		// measured config: a value that is not owner/name could carry YAML.
-		if owner, name, ok := strings.Cut(entry.Repo, "/"); !ok ||
+		// The identity is the router's, read unpinned, and is written into
+		// the measured config: a value that is not owner/name could carry YAML.
+		if owner, name, ok := strings.Cut(id, "/"); !ok ||
 			!tinfoilReleaseRef.MatchString(owner) || !tinfoilReleaseRef.MatchString(name) {
-			return nil, fmt.Errorf("the router's model map sends %q to %q, which is not a GitHub owner/name",
-				pm.ID, entry.Repo)
+			return nil, fmt.Errorf("the router's model map sends %q to %q, which is not an owner/name",
+				pm.ID, id)
+		}
+		// Every project Tinfoil publishes is its registry's; one that is not
+		// is not something init should propose pinning, and its source
+		// lookup has already failed.
+		if entry.Project != "" && !strings.HasPrefix(id, upstreamattest.TinfoilRegistryOwner+"/") {
+			return nil, fmt.Errorf("the router's model map sends %q to project %q, outside Tinfoil's registry (%s/)",
+				pm.ID, id, upstreamattest.TinfoilRegistryOwner)
 		}
 		kept = append(kept, pm)
-		if !slices.Contains(repos, entry.Repo) {
-			repos = append(repos, entry.Repo)
+		if !slices.Contains(repos, id) {
+			repos = append(repos, id)
 		}
 	}
 	if len(dropped) > 0 && explicitModels {
@@ -355,7 +388,8 @@ func renderTinfoilTEEBlock(repos []string) []byte {
 		"  upstream_attestation:\n" +
 		"    protocol: " + config.TEEUpstreamProtocolTinfoilV3 + "\n" +
 		"    # The enclaves the router may send this node's models to, from its\n" +
-		"    # published model map. A model it maps anywhere else is refused.\n" +
+		"    # published model map: each entry's config-registry project, or its\n" +
+		"    # repository where it has none. A model it maps anywhere else is refused.\n" +
 		"    require_model_repos:\n")
 	for _, r := range repos {
 		b.WriteString("      - " + r + "\n")

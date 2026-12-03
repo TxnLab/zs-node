@@ -276,6 +276,35 @@ func TestLease_ARedeployReplacesTheVerdictWholesale(t *testing.T) {
 	}
 }
 
+// A refresh that changes the legacy admissions warns, so a model Tinfoil
+// moves into its registry mid-run is reported without a restart; an
+// unchanged set stays quiet, since boot already logged it.
+func TestLease_ARefreshReportsAChangedLegacySet(t *testing.T) {
+	notAfter := time.Unix(1790000000, 0).UTC()
+	const entry = "m: tinfoilsh/confidential-m (verified as tinfoil-inference/m)"
+	legacy := leaseVerdict(notAfter)
+	legacy.LegacyModelRepos = []string{entry}
+	var buf strings.Builder
+	l := NewLease(&stubAppraiser{steps: []func() (*Verdict, error){
+		func() (*Verdict, error) { v := *legacy; return &v, nil },
+	}}, leaseVerdict(notAfter), time.Minute, slog.New(slog.NewTextHandler(&buf, nil)))
+	l.now = func() time.Time { return notAfter.Add(-time.Hour) }
+
+	if err := l.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "level=WARN") || !strings.Contains(buf.String(), entry) {
+		t.Errorf("a newly legacy model was not reported:\n%s", buf.String())
+	}
+	buf.Reset()
+	if err := l.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("an unchanged legacy set logged again:\n%s", buf.String())
+	}
+}
+
 // TestLease_ASuccessfulRefreshClearsARevocation. The revocation is sticky
 // against later availability failures, not permanent: a gateway that fixes
 // itself must be able to come back without a node restart.

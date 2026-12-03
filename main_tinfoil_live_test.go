@@ -34,14 +34,16 @@ import (
 // ZS_TF_CACHE_MODEL (default deepseek-v4-1-flash) must have a cached-input
 // rate on Tinfoil; ZS_TF_MODEL (default gpt-oss-120b) serves the rest.
 
+// liveTinfoilRepos are the models' config-registry projects, which the router
+// verifies their replicas against since 2026-12.
 var liveTinfoilRepos = map[string]string{
-	"deepseek-v4-1-flash": "tinfoilsh/confidential-deepseek-v4-1-flash",
-	"glm-5-3":             "tinfoilsh/confidential-glm5-3-nvfp4",
-	"gpt-oss-120b":        "tinfoilsh/confidential-gpt-oss-120b",
-	"kimi-k3-1-pro":       "tinfoilsh/confidential-kimi-k3-1-pro",
-	"gemma4-31b":          "tinfoilsh/confidential-gemma4-31b",
-	"llama3-3-70b":        "tinfoilsh/confidential-llama3-3-70b",
-	"inkling-2-small":     "tinfoilsh/confidential-inkling-2-small",
+	"deepseek-v4-1-flash": "tinfoil-inference/deepseek-v4-1-flash",
+	"glm-5-3":             "tinfoil-inference/glm-5-3",
+	"gpt-oss-120b":        "tinfoil-inference/gpt-oss-120b",
+	"kimi-k3-1-pro":       "tinfoil-inference/kimi-k3-1-pro",
+	"gemma4-31b":          "tinfoil-inference/gemma4-31b",
+	"llama3-3-70b":        "tinfoil-inference/llama3-3-70b",
+	"inkling-2-small":     "tinfoil-inference/inkling-2-small",
 }
 
 func liveTinfoilConfig(t *testing.T, models []string, repos []string) *config.Config {
@@ -96,6 +98,9 @@ func TestLive_Tinfoil_BootAppraisalAndInference(t *testing.T) {
 		v.RepoCommit, v.ImageDigest, v.KeysetDigest, v.SPKI, v.NotAfter.Format(time.RFC3339))
 	if err := ua.Attestor.RequireLive(); err != nil {
 		t.Fatalf("lease not live after boot: %v", err)
+	}
+	if len(v.LegacyModelRepos) > 0 {
+		t.Errorf("projects admitted on the legacy label: %q", v.LegacyModelRepos)
 	}
 	if ev := ua.Evidence(cfg.LLM.OpenAI.BaseURL); ev == nil || ev.ReportURL != "https://inference.tinfoil.sh/.well-known/tinfoil-attestation" {
 		t.Fatalf("evidence %+v", ev)
@@ -217,7 +222,7 @@ func TestLive_Tinfoil_BootAppraisalAndInference(t *testing.T) {
 // require_model_repos must stop the boot.
 func TestLive_Tinfoil_RefusesAnUnlistedRepo(t *testing.T) {
 	cfg := liveTinfoilConfig(t, []string{"gpt-oss-120b", "llama3-3-70b"},
-		[]string{"tinfoilsh/confidential-gpt-oss-120b"})
+		[]string{"tinfoil-inference/gpt-oss-120b"})
 	ua, err := setUpUpstreamAttestation(t.Context(), cfg, liveLogger(t))
 	if err == nil {
 		t.Fatalf("boot admitted llama3-3-70b with its repository unlisted: %+v", ua.Verdict)

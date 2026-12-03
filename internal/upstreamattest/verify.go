@@ -56,6 +56,12 @@ type Verdict struct {
 	// first without the second.
 	CarveOuts []string
 
+	// LegacyModelRepos are the tinfoil/v3 models CheckTinfoilModels admitted
+	// on their old repository label rather than the registry project the
+	// router verifies them against. Each is a config to update, and the boot
+	// log and doctor warn on it.
+	LegacyModelRepos []string
+
 	// RepoCommit and ImageDigest are recorded for redeploy detection.
 	// ImageDigest is empty on every Phala deployment measured.
 	RepoCommit  string

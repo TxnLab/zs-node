@@ -197,7 +197,7 @@ services:
           #
           #   # The model enclaves the router may send prompts to, from its
           #   # published map at /.well-known/tinfoil-proxy. Refused empty.
-          #   require_model_repos: ["tinfoilsh/confidential-gpt-oss-120b"]
+          #   require_model_repos: ["tinfoil-inference/gpt-oss-120b"]
           #
           # For an ACI/1 gateway:
           #

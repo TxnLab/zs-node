@@ -157,20 +157,42 @@ type tinfoilSection struct {
 	} `json:"items"`
 }
 
-// TinfoilRouterMap is the router's published model → repository map.
+// TinfoilRouterMap is the router's published model → enclave identity map.
 type TinfoilRouterMap struct {
-	Models map[string]struct {
-		Repo string `json:"repo"`
-		Tag  string `json:"tag"`
-	} `json:"models"`
+	Models map[string]TinfoilRouterEntry `json:"models"`
+}
+
+// TinfoilRouterEntry is one model's entry in the router's map.
+//
+// Since 2026-12 most entries carry a config-registry Project
+// ("tinfoil-inference/<name>") and its Revision beside the old Repo. The
+// replicas' attestations are then endorsed by the registry, not by a release
+// of Repo: they fail verification pinned to Repo and pass pinned to Project,
+// and Tag is the runtime image's version, not a release of Repo. So Repo is a
+// leftover label on those entries, and Identity is what the router verifies
+// the model's enclaves against.
+type TinfoilRouterEntry struct {
+	Repo     string `json:"repo"`
+	Tag      string `json:"tag"`
+	Project  string `json:"project"`
+	Revision string `json:"revision"`
+}
+
+// Identity is the config-registry project where the entry names one, and
+// otherwise the GitHub repository.
+func (e TinfoilRouterEntry) Identity() string {
+	if e.Project != "" {
+		return e.Project
+	}
+	return e.Repo
 }
 
 // TinfoilPolicy is what an appraisal holds the router to.
 type TinfoilPolicy struct {
-	// ModelRepos are the repositories the router may route this node's
-	// declared models to (tee.upstream_attestation.require_model_repos).
-	// Empty refuses: it is the field that decides which model enclave
-	// reads the prompt.
+	// ModelRepos are the enclave identities (TinfoilRouterEntry.Identity)
+	// the router may route this node's declared models to
+	// (tee.upstream_attestation.require_model_repos). Empty refuses: it is
+	// the field that decides which model enclave reads the prompt.
 	ModelRepos []string
 
 	// VerifyTDX checks a TDX quote's Intel chain. NewChainVerifier in
@@ -546,23 +568,53 @@ func checkTinfoilCacheSalt(cfg []byte) error {
 	return fmt.Errorf("upstreamattest: tinfoil router config has CACHE_SALT_ENABLED %s, so it does not separate callers' prompt caches", m[0][1])
 }
 
+// TinfoilRegistryOwner owns every config-registry project the router map
+// names.
+const TinfoilRegistryOwner = "tinfoil-inference"
+
+// TinfoilLegacyAdmission is a model CheckTinfoilModels admitted on its
+// entry's old Repo label rather than on the Project the router verifies.
+type TinfoilLegacyAdmission struct {
+	Model, Repo, Project string
+}
+
+func (a TinfoilLegacyAdmission) String() string {
+	return fmt.Sprintf("%s: %s (verified as %s)", a.Model, a.Repo, a.Project)
+}
+
 // CheckTinfoilModels holds the router's map to the node's catalog: every
-// declared model must be one the router routes to an allowed repository.
-func CheckTinfoilModels(m *TinfoilRouterMap, declared, allowedRepos []string) error {
-	if len(allowedRepos) == 0 {
-		return errors.New("upstreamattest: no allowed model repositories configured; " +
+// declared model must be one the router routes to an allowed enclave
+// identity. legacy lists the models admitted only because their entry's old
+// Repo label is allowed while its Project is not.
+//
+// That admission is a transition, not a rule: configs written before the
+// registry move list the Repo labels, and refusing them outright would revoke
+// every deployed Tinfoil node's lease the moment it upgraded. It IS weaker
+// than the check was before the move, when Repo was what the router verified:
+// the label constrains nothing the router checks, so by itself it would admit
+// whatever project the map names. Two things bound it. The project must be
+// in Tinfoil's registry (TinfoilRegistryOwner), and TinfoilGate holds each
+// legacy model to the project it was first admitted with. The caller warns on
+// every entry, so the operator replaces the label.
+func CheckTinfoilModels(m *TinfoilRouterMap, declared, allowed []string) (legacy []TinfoilLegacyAdmission, err error) {
+	if len(allowed) == 0 {
+		return nil, errors.New("upstreamattest: no allowed model enclaves configured; " +
 			"the router's appraisal says which code reads the prompt first, not which model enclave reads it next")
 	}
 	for _, id := range declared {
 		e, ok := m.Models[id]
 		if !ok {
-			return fmt.Errorf("upstreamattest: the router does not serve declared model %q", id)
+			return nil, fmt.Errorf("upstreamattest: the router does not serve declared model %q", id)
 		}
-		if !slices.Contains(allowedRepos, e.Repo) {
-			return fmt.Errorf("upstreamattest: the router routes %q to %q, which is not in require_model_repos", id, e.Repo)
+		switch {
+		case slices.Contains(allowed, e.Identity()):
+		case strings.HasPrefix(e.Project, TinfoilRegistryOwner+"/") && slices.Contains(allowed, e.Repo):
+			legacy = append(legacy, TinfoilLegacyAdmission{Model: id, Repo: e.Repo, Project: e.Project})
+		default:
+			return nil, fmt.Errorf("upstreamattest: the router routes %q to %q, which is not in require_model_repos", id, e.Identity())
 		}
 	}
-	return nil
+	return legacy, nil
 }
 
 // TinfoilGate is one configured tinfoil/v3 upstream, and Run is the whole
@@ -582,6 +634,35 @@ type TinfoilGate struct {
 	// only: the release seen at boot is the floor, whatever it is.
 	mu     sync.Mutex
 	newest tinfoilReleaseVersion
+
+	// legacyProjects is, per model admitted on its old repo label, the
+	// project it was first admitted with. The label constrains nothing the
+	// router verifies, so without this the map could move the model to
+	// another registry project behind the same label and still pass. Like
+	// newest, it holds for this process only.
+	legacyProjects map[string]string
+}
+
+// bindLegacy refuses a legacy model whose project differs from the one it
+// was first admitted with, and otherwise records each project. It records
+// nothing when it refuses, so a refused run leaves the bindings as they were.
+func (g *TinfoilGate) bindLegacy(legacy []TinfoilLegacyAdmission) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, a := range legacy {
+		if was, ok := g.legacyProjects[a.Model]; ok && was != a.Project {
+			return fmt.Errorf("upstreamattest: the router now verifies %q as %q, but this node admitted it on the label %q as %q; "+
+				"the label does not name what the router verifies, so the change is refused until the node restarts. "+
+				"List the project in require_model_repos", a.Model, a.Project, a.Repo, was)
+		}
+	}
+	if g.legacyProjects == nil {
+		g.legacyProjects = map[string]string{}
+	}
+	for _, a := range legacy {
+		g.legacyProjects[a.Model] = a.Project
+	}
+	return nil
 }
 
 // tinfoilReleaseVersion is a router tag, vMAJOR.MINOR.PATCH.
@@ -680,7 +761,9 @@ func (g *TinfoilGate) Run(ctx context.Context, now time.Time) (*Verdict, error) 
 }
 
 // pinAndGateModels mirrors Gate.pinAndGateCatalog: pin first, read the map
-// through the pin, and roll the pin back if the map refuses.
+// through the pin, and roll the pin back if the map refuses. It records the
+// legacy admissions on v, here rather than in Run, because no offline test
+// can pass Run's live-key check and this is where the tests read it.
 func (g *TinfoilGate) pinAndGateModels(ctx context.Context, v *Verdict) error {
 	previous := g.Client.PinnedSPKI()
 	g.Client.PinSPKI(v.SPKI)
@@ -694,9 +777,17 @@ func (g *TinfoilGate) pinAndGateModels(ctx context.Context, v *Verdict) error {
 		rollback()
 		return err
 	}
-	if err := CheckTinfoilModels(m, g.DeclaredModels, g.Policy.ModelRepos); err != nil {
+	legacy, err := CheckTinfoilModels(m, g.DeclaredModels, g.Policy.ModelRepos)
+	if err == nil {
+		err = g.bindLegacy(legacy)
+	}
+	if err != nil {
 		rollback()
 		return err
+	}
+	v.LegacyModelRepos = nil
+	for _, a := range legacy {
+		v.LegacyModelRepos = append(v.LegacyModelRepos, a.String())
 	}
 	return nil
 }
