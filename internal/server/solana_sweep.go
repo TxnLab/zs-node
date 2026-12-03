@@ -37,7 +37,7 @@ func NewSolanaSweep(rail SolanaRail) (*SolanaSweep, error) {
 	if rail.Config == nil {
 		return nil, errors.New("solana sweep: the rail's Config is required")
 	}
-	return &SolanaSweep{chain: newSolanaReserve(rail)}, nil
+	return &SolanaSweep{chain: newSolanaReserve(rail, nil)}, nil
 }
 
 // UseKeys sets the keys the endings are signed with. Not safe beside End.

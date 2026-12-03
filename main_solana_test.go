@@ -428,6 +428,31 @@ func TestSolanaWiring_Rail(t *testing.T) {
 	}
 }
 
+// The rail watches its transactions on the config's websocket, unless the
+// node is a relay, which sends none. Dropped here, every watch would poll
+// with every server test still green.
+func TestSolanaWiring_Websocket(t *testing.T) {
+	const ws = "wss://ws.example/?api-key=k"
+	for _, relay := range []bool{false, true} {
+		cfg := bootConfig()
+		cfg.Zs.SigningAddr = bootNode.Signing.String()
+		cfg.Zs.RelayOnly = relay
+		cfg.Chain.ResolvedWSURL = ws
+		b := solanaBoot{identity: preflight.SolanaIdentity{Config: &zsescrow.Config{}}, deployment: ticket.DeploymentID{9}}
+		w, err := newSolanaWiring(cfg, solanafake.Healthy(bootNode), b, &keystore.SolanaKeys{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ws
+		if relay {
+			want = ""
+		}
+		if w.rail.PubSubURL != want {
+			t.Errorf("relay_only %v: websocket %q, want %q", relay, w.rail.PubSubURL, want)
+		}
+	}
+}
+
 func TestSolanaWiring_Options(t *testing.T) {
 	w := &solanaWiring{deployment: ticket.DeploymentID{9}}
 	var nudger solanaNudger

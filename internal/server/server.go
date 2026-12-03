@@ -594,7 +594,7 @@ func NewWithOptions(cfg *config.Config, log *slog.Logger, provider llm.Provider,
 		s.freeQuotaEscrow = opts.Escrow
 	}
 	if opts.Solana != nil {
-		s.solana = newSolanaReserve(*opts.Solana)
+		s.solana = newSolanaReserve(*opts.Solana, log)
 		tokens, inFlight := freeShare(opts.Solana.FreeDailyTokens, opts.Solana.FreeMaxInFlight,
 			opts.Solana.FreeUncreditedShare, len(opts.Solana.FreeCreditIssuers) > 0)
 		s.freeBudget = newFreeBudget(opts.Solana.FreeDailyTokens, tokens, nil)

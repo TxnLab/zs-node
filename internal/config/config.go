@@ -3649,6 +3649,9 @@ func applyEnv(cfg *Config) {
 	if v, ok := os.LookupEnv("NODE_CHAIN_RPC_URL"); ok {
 		cfg.Chain.RPCURL = v
 	}
+	if v, ok := os.LookupEnv("NODE_CHAIN_WS_URL"); ok {
+		cfg.Chain.WSURL = v
+	}
 	if v, ok := os.LookupEnv("NODE_CHAIN_PROGRAM_ID"); ok {
 		cfg.Chain.ProgramID = v
 	}

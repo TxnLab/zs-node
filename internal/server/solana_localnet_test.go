@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,21 @@ func dialLocalnet(t *testing.T, ctx context.Context) *localnet {
 		t.Fatal(err)
 	}
 	return l
+}
+
+// pubsubURL is the test validator's websocket, one port above its RPC.
+func (l *localnet) pubsubURL(t *testing.T) string {
+	t.Helper()
+	u, err := url.Parse(l.endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatalf("the localnet endpoint names no port: %v", err)
+	}
+	u.Scheme, u.Host = "ws", net.JoinHostPort(u.Hostname(), strconv.Itoa(port+1))
+	return u.String()
 }
 
 // send signs ixs with feePayer first and the other signers after, and waits

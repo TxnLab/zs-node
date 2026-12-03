@@ -75,9 +75,15 @@ func newSolanaWiring(cfg *config.Config, c rpc.Client, b solanaBoot, keys *keyst
 	if err != nil {
 		return nil, fmt.Errorf("zs.signing_addr: %w", err)
 	}
+	// A relay sends no transaction, so it holds no socket to watch one.
+	pubsub := cfg.Chain.ResolvedWSURL
+	if cfg.Zs.RelayOnly {
+		pubsub = ""
+	}
 	return &solanaWiring{
 		rail: server.SolanaRail{
 			RPC:                 c,
+			PubSubURL:           pubsub,
 			Program:             cfg.Chain.ResolvedProgram,
 			Config:              b.identity.Config,
 			Signing:             signing,
