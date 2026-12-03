@@ -614,6 +614,7 @@ chain:
   rail: solana
   network: devnet
   rpc_url: "https://devnet.rpc.example"
+  ws_url: "wss://devnet.ws.example"
   program_id: %q
   open_policy: strict
   payout_interval: 6h
@@ -638,27 +639,32 @@ zs:
 	}
 	localnet, _ := zsescrow.ClusterPreset(zsescrow.ClusterLocalnet)
 	for _, tc := range []struct {
-		name, network, envRPC          string
-		solana, issuersKept            bool
-		wantNetwork, wantRPC, wantFile string
-		wantProgram                    solana.PublicKey
+		name, network, envRPC, envWS           string
+		solana, issuersKept                    bool
+		wantNetwork, wantRPC, wantWS, wantFile string
+		wantProgram                            solana.PublicKey
 	}{
 		{name: "no flag", solana: true, issuersKept: true,
-			wantNetwork: "devnet", wantRPC: "https://devnet.rpc.example", wantProgram: program},
+			wantNetwork: "devnet", wantRPC: "https://devnet.rpc.example", wantWS: "wss://devnet.ws.example", wantProgram: program},
 		{name: "same cluster", network: "solana-devnet", solana: true, issuersKept: true,
-			wantNetwork: "devnet", wantRPC: "https://devnet.rpc.example", wantProgram: program},
-		// The old cluster's endpoint, program and issuers are its own.
+			wantNetwork: "devnet", wantRPC: "https://devnet.rpc.example", wantWS: "wss://devnet.ws.example", wantProgram: program},
+		// The old cluster's endpoints, program and issuers are its own.
 		{name: "another cluster", network: "solana-localnet", solana: true,
-			wantNetwork: "localnet", wantRPC: localnet.RPCEndpoint, wantProgram: localnet.Program},
-		// A paid RPC's URL carries its key; one from the environment
+			wantNetwork: "localnet", wantRPC: localnet.RPCEndpoint, wantWS: "ws://127.0.0.1:8900", wantProgram: localnet.Program},
+		// A paid RPC's URLs carry its key; one from the environment
 		// supplies itself at runtime and never lands in the file.
 		{name: "rpc_url from the environment", envRPC: "https://paid.example/?api-key=SECRET", solana: true, issuersKept: true,
-			wantNetwork: "devnet", wantRPC: "https://paid.example/?api-key=SECRET", wantProgram: program},
+			wantNetwork: "devnet", wantRPC: "https://paid.example/?api-key=SECRET", wantWS: "wss://devnet.ws.example", wantProgram: program},
+		{name: "ws_url from the environment", envWS: "wss://paid.example/?api-key=SECRET", solana: true, issuersKept: true,
+			wantNetwork: "devnet", wantRPC: "https://devnet.rpc.example", wantWS: "wss://paid.example/?api-key=SECRET", wantProgram: program},
 		{name: "algorand", network: "testnet"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.envRPC != "" {
 				t.Setenv("NODE_CHAIN_RPC_URL", tc.envRPC)
+			}
+			if tc.envWS != "" {
+				t.Setenv("NODE_CHAIN_WS_URL", tc.envWS)
 			}
 			flags := baseFlags(f.URL())
 			flags.from = prior
@@ -678,13 +684,13 @@ zs:
 				}
 				return
 			}
-			if tc.envRPC != "" && strings.Contains(out, "SECRET") {
-				t.Errorf("the environment's rpc_url was written to the file:\n%s", out)
+			if strings.Contains(out, "SECRET") {
+				t.Errorf("the environment's URL was written to the file:\n%s", out)
 			}
 			c := cfg.Chain
-			if c.Network != tc.wantNetwork || c.ResolvedRPCURL != tc.wantRPC || c.ResolvedProgram != tc.wantProgram {
-				t.Errorf("chain = %s at %s, program %s; want %s at %s, program %s",
-					c.Network, c.ResolvedRPCURL, c.ResolvedProgram, tc.wantNetwork, tc.wantRPC, tc.wantProgram)
+			if c.Network != tc.wantNetwork || c.ResolvedRPCURL != tc.wantRPC || c.ResolvedWSURL != tc.wantWS || c.ResolvedProgram != tc.wantProgram {
+				t.Errorf("chain = %s at %s (%s), program %s; want %s at %s (%s), program %s",
+					c.Network, c.ResolvedRPCURL, c.ResolvedWSURL, c.ResolvedProgram, tc.wantNetwork, tc.wantRPC, tc.wantWS, tc.wantProgram)
 			}
 			if !c.ResolvedOpenStrict || c.ResolvedPayoutInterval != 6*time.Hour || c.ResolvedFreeUncreditedShare != 0.25 {
 				t.Errorf("chain settings not carried: strict %v, payout %s, share %v",

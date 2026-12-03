@@ -87,6 +87,8 @@ type reserveChain struct {
 	// bySig answers for one signature ahead of status, which answers for
 	// the rest; a nil entry is no status.
 	bySig map[solana.Signature]*rpc.SignatureStatus
+	// statusReads counts getSignatureStatuses calls.
+	statusReads int
 	// onSend, when set, runs on each preflight send that succeeds, outside
 	// mu, as the cluster applying the transaction. It may write Accounts,
 	// which has no lock: only the sender's goroutine reads it, and resends
@@ -122,6 +124,7 @@ func (c *reserveChain) statusFor(sig solana.Signature, st *rpc.SignatureStatus) 
 func (c *reserveChain) GetSignatureStatuses(_ context.Context, sigs []solana.Signature, _ bool) ([]*rpc.SignatureStatus, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.statusReads++
 	if len(sigs) == 1 {
 		if st, ok := c.bySig[sigs[0]]; ok {
 			return []*rpc.SignatureStatus{st}, nil

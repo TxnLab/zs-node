@@ -359,9 +359,63 @@ func (t *openTrack) failed() bool {
 	return (t.err == nil && t.res.Err != nil) || errors.Is(t.err, rpc.ErrExpired)
 }
 
-// confirm waits for the open at cm, reading again after a failed read: an
-// RPC blip is not evidence about the open.
+// confirm waits for the open at cm. With a socket it watches for the
+// notification and, from the watch's backstop on, polls beside it, taking
+// whichever decides first (solana_pubsub.go says why); without one it polls.
 func (s *solanaReserve) confirm(ctx context.Context, sig solana.Signature, lastValid uint64, cm rpc.Commitment) (rpc.SignatureResult, error) {
+	ps := s.pubsub.current()
+	if ps == nil {
+		return s.poll(ctx, sig, lastValid, cm)
+	}
+	rctx, cancel := context.WithCancel(ctx)
+	type outcome struct {
+		res     rpc.SignatureResult
+		err     error
+		watched bool
+	}
+	out := make(chan outcome, 2)
+	go func() {
+		res, err := rpc.Confirm(rctx, s.rail.RPC, sig, lastValid, cm, rpc.ConfirmOptions{PubSub: ps, Poll: openStatusPoll})
+		out <- outcome{res, err, true}
+	}()
+	go func() {
+		if !sleepCtx(rctx, s.pubsub.backstop) {
+			out <- outcome{err: rctx.Err()}
+			return
+		}
+		res, err := s.poll(rctx, sig, lastValid, cm)
+		out <- outcome{res, err, false}
+	}()
+	var (
+		o           outcome
+		received    int
+		watchFailed bool
+	)
+	for received < 2 {
+		o = <-out
+		received++
+		if o.err == nil || errors.Is(o.err, rpc.ErrExpired) || ctx.Err() != nil {
+			break
+		}
+		// A watch that failed on a read leaves the poll to decide; the poll
+		// returns only a verdict or ctx's end.
+		watchFailed = watchFailed || o.watched
+	}
+	cancel()
+	// Both are drained, so neither reads the RPC after confirm returns.
+	for ; received < 2; received++ {
+		<-out
+	}
+	// A read that failed says nothing about the socket.
+	if ctx.Err() == nil && !watchFailed {
+		s.pubsub.decided(ps, o.watched)
+	}
+	return o.res, o.err
+}
+
+// poll waits for the open at cm by status reads alone, reading again after a
+// failed read: an RPC blip is not evidence about the open.
+func (s *solanaReserve) poll(ctx context.Context, sig solana.Signature, lastValid uint64, cm rpc.Commitment) (rpc.SignatureResult, error) {
 	for {
 		res, err := rpc.Confirm(ctx, s.rail.RPC, sig, lastValid, cm, rpc.ConfirmOptions{Poll: openStatusPoll})
 		if err == nil || errors.Is(err, rpc.ErrExpired) || ctx.Err() != nil {

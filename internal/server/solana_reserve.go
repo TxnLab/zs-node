@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"sync"
 	"time"
@@ -28,8 +29,11 @@ import (
 // SolanaRail is the escrow a node on the Solana rail settles on, as main.go
 // loaded it at boot.
 type SolanaRail struct {
-	RPC     rpc.Client
-	Program solana.PublicKey
+	RPC rpc.Client
+	// PubSubURL is RPC's websocket, where the node watches its transactions
+	// land; empty polls each one's status instead.
+	PubSubURL string
+	Program   solana.PublicKey
 	// Config is the program's Config as read at boot, and required. Its mint
 	// is the one the offer's transfer names, which open checks; its fee_bps
 	// grosses up max_price.
@@ -101,6 +105,8 @@ type solanaReserve struct {
 	// accounts caches the payer token-account check as the funds gate
 	// caches Algorand's opt-in, under the same TTLs and cold-miss budget.
 	accounts *payerFundsGate
+	// pubsub is the socket the watches share; nil polls.
+	pubsub *pubsubWatch
 
 	// ctx parents every open's watch, which outlives its request; close
 	// ends them all.
@@ -109,10 +115,12 @@ type solanaReserve struct {
 	tracks sync.WaitGroup
 }
 
-func newSolanaReserve(rail SolanaRail) *solanaReserve {
+// newSolanaReserve builds the rail's reserve side and, when the rail names a
+// websocket, starts the socket its watches share. log may be nil.
+func newSolanaReserve(rail SolanaRail, log *slog.Logger) *solanaReserve {
 	d := zsescrow.Deployment{Program: rail.Program, Mint: rail.Config.USDCMint}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &solanaReserve{
+	s := &solanaReserve{
 		rail:      rail,
 		d:         d,
 		blockhash: &blockhashCache{rpc: rail.RPC, maxAge: blockhashMaxAge, timeout: blockhashReadTimeout, now: time.Now},
@@ -120,6 +128,14 @@ func newSolanaReserve(rail SolanaRail) *solanaReserve {
 		ctx:       ctx,
 		cancel:    cancel,
 	}
+	if rail.PubSubURL != "" {
+		if log == nil {
+			log = slog.New(slog.DiscardHandler)
+		}
+		s.pubsub = newPubsubWatch(rail.PubSubURL, log)
+		s.tracks.Go(func() { s.pubsub.run(ctx) })
+	}
+	return s
 }
 
 // solUSD is the fresh SOL/USD reading, or 0 without one.

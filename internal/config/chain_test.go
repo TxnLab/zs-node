@@ -111,6 +111,62 @@ func TestChain_SolanaPayoutCadence(t *testing.T) {
 	}
 }
 
+// The websocket is the RPC's own URL under ws:// or wss://, except on the
+// validator's default port, whose websocket is one up; chain.ws_url replaces
+// it. The URLs carry no key here, but a real one does, so no refusal may
+// spell the URL.
+func TestChain_SolanaWebsocket(t *testing.T) {
+	devnet, _ := zsescrow.ClusterPreset(zsescrow.ClusterDevnet)
+	for _, tc := range []struct {
+		name, chain, want, wantErr, wantWarn string
+	}{
+		{name: "devnet preset", chain: "network: devnet", want: "wss" + strings.TrimPrefix(devnet.RPCEndpoint, "https")},
+		{name: "localnet preset", chain: "network: localnet", want: "ws://127.0.0.1:8900"},
+		{name: "key in the query", chain: "rpc_url: https://devnet.example.com/?api-key=k\n  program_id: TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+			want: "wss://devnet.example.com/?api-key=k"},
+		{name: "a proxy's own port stays", chain: "rpc_url: http://127.0.0.1:18601\n  program_id: TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+			want: "ws://127.0.0.1:18601"},
+		{name: "configured", chain: "network: devnet\n  ws_url: wss://ws.example.com/k", want: "wss://ws.example.com/k"},
+		{name: "credentials in rpc_url poll", chain: "rpc_url: https://u:secret@rpc.example.com\n  program_id: TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+			wantWarn: "polls for its transactions' status"},
+		{name: "none polls", chain: "network: devnet\n  ws_url: None", want: ""},
+		{name: "ws_url not a websocket", chain: "network: devnet\n  ws_url: https://secret.example.com", wantErr: "must start with ws:// or wss://"},
+		{name: "ws_url without a host", chain: "network: devnet\n  ws_url: ws:///secret", wantErr: "names no host"},
+		{name: "ws_url with credentials", chain: "network: devnet\n  ws_url: wss://u:secret@ws.example.com", wantErr: "carries credentials"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := loadYAML(t, servingYAML("chain:\n  rail: solana\n  "+tc.chain+"\n", ""))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want one saying %q", err, tc.wantErr)
+				}
+				if strings.Contains(err.Error(), "secret") {
+					t.Fatalf("the refusal spells the URL: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Chain.ResolvedWSURL != tc.want {
+				t.Errorf("ws url = %q, want %q", cfg.Chain.ResolvedWSURL, tc.want)
+			}
+			var warned bool
+			for _, d := range cfg.Diagnostics() {
+				warned = warned || (d.Level == slog.LevelWarn && strings.Contains(d.Msg, tc.wantWarn))
+			}
+			if tc.wantWarn != "" && !warned {
+				t.Errorf("no warning saying %q in %+v", tc.wantWarn, cfg.Diagnostics())
+			}
+		})
+	}
+	t.Run("an Algorand node refuses it", func(t *testing.T) {
+		if _, err := loadYAML(t, servingYAML("chain:\n  ws_url: wss://ws.example.com\n", "")); err == nil || !strings.Contains(err.Error(), "chain.ws_url") {
+			t.Fatalf("err = %v, want chain.ws_url refused on Algorand", err)
+		}
+	})
+}
+
 func TestChain_SolanaOverrides(t *testing.T) {
 	const program = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 	t.Run("endpoint and program", func(t *testing.T) {

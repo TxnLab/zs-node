@@ -44,11 +44,14 @@ chain:
   {{- if .SolanaNetwork}}
   network: "{{.SolanaNetwork}}"
   {{- end}}
-  {{- if or .SolanaRPCURL .SolanaProgramID .SolanaSettings}}
+  {{- if or .SolanaRPCURL .SolanaWSURL .SolanaProgramID .SolanaSettings}}
   # Carried from your existing config.
   {{- end}}
   {{- if .SolanaRPCURL}}
   rpc_url: "{{.SolanaRPCURL}}"
+  {{- end}}
+  {{- if .SolanaWSURL}}
+  ws_url: "{{.SolanaWSURL}}"
   {{- end}}
   {{- if .SolanaProgramID}}
   program_id: "{{.SolanaProgramID}}"

@@ -108,6 +108,9 @@ func applyRailsEnv(cfg *Config) {
 	if v, ok := os.LookupEnv("NODE_RAILS_SOLANA_CHAIN_RPC_URL"); ok {
 		r.Chain.RPCURL = v
 	}
+	if v, ok := os.LookupEnv("NODE_RAILS_SOLANA_CHAIN_WS_URL"); ok {
+		r.Chain.WSURL = v
+	}
 	if v, ok := os.LookupEnv("NODE_RAILS_SOLANA_CHAIN_PROGRAM_ID"); ok {
 		r.Chain.ProgramID = v
 	}

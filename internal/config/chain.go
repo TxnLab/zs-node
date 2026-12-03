@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -35,8 +37,13 @@ type ChainConfig struct {
 	Rail string `yaml:"rail,omitempty"`
 	// Network is a Solana cluster preset (devnet, localnet), which supplies
 	// rpc_url and program_id when they are unset.
-	Network   string `yaml:"network,omitempty"`
-	RPCURL    string `yaml:"rpc_url,omitempty"`
+	Network string `yaml:"network,omitempty"`
+	RPCURL  string `yaml:"rpc_url,omitempty"`
+	// WSURL is the RPC's websocket, where the node watches its transactions
+	// land rather than polling each one's status. Unset is rpc_url under
+	// ws:// or wss://, with the validator's default port 8899 moved to 8900;
+	// none polls instead.
+	WSURL     string `yaml:"ws_url,omitempty"`
 	ProgramID string `yaml:"program_id,omitempty"`
 	// OpenPolicy is when a paid request starts its work: parity (the
 	// default) once the RPC's preflight accepts the payer's open, with a
@@ -85,6 +92,7 @@ type ChainConfig struct {
 
 	ResolvedRail                ticket.Rail         `yaml:"-"`
 	ResolvedRPCURL              string              `yaml:"-"`
+	ResolvedWSURL               string              `yaml:"-"`
 	ResolvedProgram             solana.PublicKey    `yaml:"-"`
 	ResolvedOpenStrict          bool                `yaml:"-"`
 	ResolvedOpenCommitment      string              `yaml:"-"`
@@ -121,6 +129,9 @@ const (
 	OpenCommitFinalized = "finalized"
 )
 
+// WSURLNone is the chain.ws_url that turns the websocket off.
+const WSURLNone = "none"
+
 // Solana reports whether the node settles on the Solana rail.
 func (c *ChainConfig) Solana() bool { return c.ResolvedRail == ticket.RailSolana }
 
@@ -143,16 +154,16 @@ func (c *ChainConfig) Resolve() ([]Diagnostic, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.ResolvedRail, c.ResolvedRPCURL, c.ResolvedProgram = rail, "", solana.PublicKey{}
+	c.ResolvedRail, c.ResolvedRPCURL, c.ResolvedWSURL, c.ResolvedProgram = rail, "", "", solana.PublicKey{}
 	c.ResolvedOpenStrict, c.ResolvedOpenCommitment = false, ""
 	c.ResolvedPayoutInterval, c.ResolvedPayoutMinMicroUSDC = 0, 0
 	c.ResolvedFreeDailyTokens, c.ResolvedFreeMaxInFlight = 0, 0
 	c.ResolvedFreeCreditIssuers, c.ResolvedFreeUncreditedShare = nil, 0
 	if rail == ticket.RailAlgorand {
-		if c.Network != "" || c.RPCURL != "" || c.ProgramID != "" || c.OpenPolicy != "" || c.OpenCommitment != "" ||
+		if c.Network != "" || c.RPCURL != "" || c.WSURL != "" || c.ProgramID != "" || c.OpenPolicy != "" || c.OpenCommitment != "" ||
 			c.PayoutInterval != 0 || c.PayoutMinMicroUSDC != 0 || c.FreeDailyTokens != 0 || c.FreeMaxInFlight != 0 ||
 			c.FreeCreditIssuers != nil || c.FreeUncreditedShare != nil {
-			return nil, fmt.Errorf("chain.network, chain.rpc_url, chain.program_id, chain.open_policy, chain.open_commitment, " +
+			return nil, fmt.Errorf("chain.network, chain.rpc_url, chain.ws_url, chain.program_id, chain.open_policy, chain.open_commitment, " +
 				"chain.payout_* and chain.free_* are the Solana rail's; an Algorand node sets algod.* and zs.escrow_app_id, " +
 				"and the escrow contract rations its free tickets")
 		}
@@ -248,8 +259,66 @@ func (c *ChainConfig) Resolve() ([]Diagnostic, error) {
 		diags = append(diags, Diagnostic{Level: slog.LevelWarn, Msg: "chain.free_uncredited_share has no effect: " +
 			"the node trusts no free-credit issuer, so every free turn draws on the whole budget"})
 	}
-	c.ResolvedRPCURL, c.ResolvedProgram = rpcURL, program
+	wsURL, diag, err := resolveWSURL(c.WSURL, rpcURL)
+	if err != nil {
+		return nil, err
+	}
+	if diag != "" {
+		diags = append(diags, Diagnostic{Level: slog.LevelWarn, Msg: diag})
+	}
+	c.ResolvedRPCURL, c.ResolvedWSURL, c.ResolvedProgram = rpcURL, wsURL, program
 	return diags, nil
+}
+
+// resolveWSURL is the websocket the node watches its transactions on:
+// configured, or derived from rpcURL. Hosted RPCs, devnet's public one among
+// them, take websockets on the RPC's own URL; a validator takes them one port
+// up, so the default RPC port 8899 maps to 8900, as the Solana CLI's does. It
+// moves no other port: a proxy in front of the RPC, on a port of its own,
+// takes both on the one. Empty, with a notice, when the URL carries
+// credentials in its userinfo, which a websocket handshake can't send; the
+// node then polls. "none" polls too, for a provider whose websocket
+// misbehaves.
+func resolveWSURL(configured, rpcURL string) (wsURL, notice string, err error) {
+	if strings.EqualFold(strings.TrimSpace(configured), WSURLNone) {
+		return "", "", nil
+	}
+	if configured != "" {
+		u, err := url.Parse(configured)
+		// The parse error spells the URL, which may carry an API key.
+		if err != nil {
+			return "", "", fmt.Errorf("chain.ws_url is not a URL")
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "ws", "wss":
+		default:
+			return "", "", fmt.Errorf("chain.ws_url must start with ws:// or wss://, or be %s", WSURLNone)
+		}
+		if u.Host == "" {
+			return "", "", fmt.Errorf("chain.ws_url names no host")
+		}
+		if u.User != nil {
+			return "", "", fmt.Errorf("chain.ws_url carries credentials, which a websocket handshake can't send; use a URL that takes the key in its path or query")
+		}
+		return configured, "", nil
+	}
+	u, err := url.Parse(rpcURL)
+	if err != nil {
+		return "", "", fmt.Errorf("chain.rpc_url is not a URL")
+	}
+	if u.User != nil {
+		return "", "chain.rpc_url carries credentials, which a websocket handshake can't send, so the node polls for its transactions' status; " +
+			"set chain.ws_url to a websocket URL that takes the key in its path or query to watch them instead", nil
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		u.Scheme = "wss"
+	} else {
+		u.Scheme = "ws"
+	}
+	if u.Port() == "8899" {
+		u.Host = net.JoinHostPort(u.Hostname(), "8900")
+	}
+	return u.String(), "", nil
 }
 
 // resolveFreeCreditIssuers is the issuers a node trusts: the preset's when

@@ -50,6 +50,7 @@ type configPlan struct {
 	Solana          bool
 	SolanaNetwork   string
 	SolanaRPCURL    string
+	SolanaWSURL     string
 	SolanaProgramID string
 	SolanaSettings  []planChainSetting
 	// SolanaRail is a --from config's rails.solana, never asked and carried

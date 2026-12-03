@@ -45,7 +45,7 @@ func applyNetworkFlag(network string, plan *configPlan) error {
 		if _, ok := zsescrow.ClusterPreset(cluster); ok && !isAlgodNetwork(cluster) {
 			return fmt.Errorf("--network %q is a Solana cluster; pass --network=%s%s", network, solanaNetworkPrefix, cluster)
 		}
-		plan.Solana, plan.SolanaNetwork, plan.SolanaRPCURL, plan.SolanaProgramID = false, "", "", ""
+		plan.Solana, plan.SolanaNetwork, plan.SolanaRPCURL, plan.SolanaWSURL, plan.SolanaProgramID = false, "", "", "", ""
 		plan.SolanaSettings = nil
 		return nil
 	}
@@ -57,7 +57,7 @@ func applyNetworkFlag(network string, plan *configPlan) error {
 		return fmt.Errorf("--network %q: the Solana networks are %s", network, strings.Join(names, " | "))
 	}
 	if !plan.Solana || plan.SolanaNetwork != cluster {
-		plan.SolanaRPCURL, plan.SolanaProgramID = "", ""
+		plan.SolanaRPCURL, plan.SolanaWSURL, plan.SolanaProgramID = "", "", ""
 		// Issuer keys are a cluster's: the localnet preset's is public and
 		// refused off a loopback RPC.
 		plan.SolanaSettings = slices.DeleteFunc(plan.SolanaSettings, func(s planChainSetting) bool {
@@ -148,10 +148,14 @@ func solanaChainConfig(plan *configPlan) (*config.Config, error) {
 		Rail:      config.RailSolana,
 		Network:   plan.SolanaNetwork,
 		RPCURL:    plan.SolanaRPCURL,
+		WSURL:     plan.SolanaWSURL,
 		ProgramID: plan.SolanaProgramID,
 	}
 	if v := os.Getenv("NODE_CHAIN_RPC_URL"); v != "" {
 		cfg.Chain.RPCURL = v
+	}
+	if v := os.Getenv("NODE_CHAIN_WS_URL"); v != "" {
+		cfg.Chain.WSURL = v
 	}
 	if v := os.Getenv("NODE_CHAIN_PROGRAM_ID"); v != "" {
 		cfg.Chain.ProgramID = v

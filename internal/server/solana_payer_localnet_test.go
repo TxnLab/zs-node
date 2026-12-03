@@ -136,7 +136,7 @@ func (l *localnet) payerNode(t *testing.T, ctx context.Context, payerUSDC uint64
 	}}
 	n.s = NewWithOptions(cfg, log, provider, nil, Options{
 		Solana: &SolanaRail{
-			RPC: l.rpc, Program: l.d.Program, Config: l.config,
+			RPC: l.rpc, PubSubURL: l.pubsubURL(t), Program: l.d.Program, Config: l.config,
 			Signing: n.node.pub(), Keys: n.node, SOLUSD: newFakeOracle(testSOLUSD),
 			FreeDailyTokens: 1_000_000, FreeMaxInFlight: 2,
 		},
@@ -144,6 +144,9 @@ func (l *localnet) payerNode(t *testing.T, ctx context.Context, payerUSDC uint64
 		Deployment: n.deployment,
 		Settlement: settlement.NewMemoryStore(),
 	})
+	// The node watches the payer's open and its own settle on the
+	// validator's websocket, as a daemon does.
+	waitFor(t, "the validator's websocket", func() bool { return n.s.solana.pubsub.current() != nil })
 
 	runCtx, stop := context.WithCancel(context.Background())
 	eph.Start(runCtx)
@@ -268,6 +271,12 @@ func TestSolanaLocalnet_PayerEndToEnd(t *testing.T) {
 			n.payouts.runOnce(ctx)
 			if got := l.usdc(t, ctx, n.owner.pub()) - before; got != row.Receipt.AmountCharged {
 				t.Errorf("the owner was paid %d, want the receipt's %d", got, row.Receipt.AmountCharged)
+			}
+			// The validator's own notifications decided the node's watches:
+			// a notification the client misread would leave every watch to
+			// the poll beside it, and this turn would pass a second slower.
+			if n.s.solana.pubsub.notified.Load() == 0 {
+				t.Error("no watch was decided by a notification from the validator")
 			}
 		})
 	}

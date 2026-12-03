@@ -468,6 +468,9 @@ func newPlanFromPrior(prior *config.Config, mode probe.Mode, configPath string) 
 		if _, env := os.LookupEnv("NODE_CHAIN_RPC_URL"); !env {
 			plan.SolanaRPCURL = prior.Chain.RPCURL
 		}
+		if _, env := os.LookupEnv("NODE_CHAIN_WS_URL"); !env {
+			plan.SolanaWSURL = prior.Chain.WSURL
+		}
 		if _, env := os.LookupEnv("NODE_CHAIN_PROGRAM_ID"); !env {
 			plan.SolanaProgramID = prior.Chain.ProgramID
 		}
@@ -480,6 +483,7 @@ func newPlanFromPrior(prior *config.Config, mode probe.Mode, configPath string) 
 		for env, field := range map[string]*string{
 			"NODE_RAILS_SOLANA_CHAIN_NETWORK":    &rail.Chain.Network,
 			"NODE_RAILS_SOLANA_CHAIN_RPC_URL":    &rail.Chain.RPCURL,
+			"NODE_RAILS_SOLANA_CHAIN_WS_URL":     &rail.Chain.WSURL,
 			"NODE_RAILS_SOLANA_CHAIN_PROGRAM_ID": &rail.Chain.ProgramID,
 		} {
 			if _, set := os.LookupEnv(env); set {

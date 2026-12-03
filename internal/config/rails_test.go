@@ -183,19 +183,21 @@ func TestRails_ChainOverridesFromEnv(t *testing.T) {
 	t.Setenv("NODE_RAILS_SOLANA_CHAIN_NETWORK", "localnet")
 	t.Setenv("NODE_RAILS_SOLANA_CHAIN_RPC_URL", "https://rpc.example.com/key/")
 	t.Setenv("NODE_RAILS_SOLANA_CHAIN_PROGRAM_ID", program)
+	t.Setenv("NODE_RAILS_SOLANA_CHAIN_WS_URL", "wss://ws.example.com/key")
 	cfg, err := loadYAML(t, servingYAML("", solanaRailBlock))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	chain := cfg.Rails.Solana.Chain
-	if chain.Network != "localnet" || chain.RPCURL != "https://rpc.example.com/key/" || chain.ProgramID != program {
-		t.Errorf("rail chain network %q, rpc %q, program %q; want each env value in its own field", chain.Network, chain.RPCURL, chain.ProgramID)
+	if chain.Network != "localnet" || chain.RPCURL != "https://rpc.example.com/key/" || chain.ProgramID != program || chain.WSURL != "wss://ws.example.com/key" {
+		t.Errorf("rail chain network %q, rpc %q, program %q, ws %q; want each env value in its own field", chain.Network, chain.RPCURL, chain.ProgramID, chain.WSURL)
 	}
-	if got := cfg.SolanaRail().Chain.ResolvedRPCURL; got != "https://rpc.example.com/key" {
-		t.Errorf("rail rpc %q, want the env's", got)
+	rail := cfg.SolanaRail().Chain
+	if rail.ResolvedRPCURL != "https://rpc.example.com/key" || rail.ResolvedWSURL != "wss://ws.example.com/key" {
+		t.Errorf("rail rpc %q, ws %q; want the env's", rail.ResolvedRPCURL, rail.ResolvedWSURL)
 	}
-	if cfg.Chain.RPCURL != "" {
-		t.Errorf("the env's rail rpc reached the Algorand rail's chain: %q", cfg.Chain.RPCURL)
+	if cfg.Chain.RPCURL != "" || cfg.Chain.WSURL != "" {
+		t.Errorf("the env's rail endpoints reached the Algorand rail's chain: %q, %q", cfg.Chain.RPCURL, cfg.Chain.WSURL)
 	}
 }
 
