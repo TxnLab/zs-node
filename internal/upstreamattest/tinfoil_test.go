@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,9 @@ const (
 	tinfoilRouterFixture = "testdata/tinfoil_router_snp_2026-11-29.json"
 	tinfoilTDXFixture    = "testdata/tinfoil_enclave_tdx_2026-11-29.json"
 	tinfoilMapFixture    = "testdata/tinfoil_router_map_2026-11-29.json"
+	// tinfoilRegistryMapFixture is the map after the move to the config
+	// registry: most entries name a project beside their old repo.
+	tinfoilRegistryMapFixture = "testdata/tinfoil_router_map_2026-12-03.json"
 
 	// The router's live TLS SPKI on 2026-11-29, read off a handshake, not
 	// out of the document: the appraisal must arrive at it independently.
@@ -740,8 +744,8 @@ func TestCheckTinfoilModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	allowed := []string{"tinfoilsh/confidential-gpt-oss-120b"}
-	if err := CheckTinfoilModels(&m, []string{"gpt-oss-120b"}, allowed); err != nil {
-		t.Fatalf("an allowed model was refused: %v", err)
+	if legacy, err := CheckTinfoilModels(&m, []string{"gpt-oss-120b"}, allowed); err != nil || legacy != nil {
+		t.Fatalf("an allowed model: legacy %q, err %v; want a clean pass (this map names no projects)", legacy, err)
 	}
 	for _, tc := range []struct {
 		name     string
@@ -751,14 +755,128 @@ func TestCheckTinfoilModels(t *testing.T) {
 	}{
 		{"a model routed to an unlisted repository", []string{"gpt-oss-120b", "kimi-k3-1-pro"}, allowed, "not in require_model_repos"},
 		{"a model the router does not serve", []string{"gpt-5"}, allowed, "does not serve"},
-		{"no allowed repositories", []string{"gpt-oss-120b"}, nil, "no allowed model repositories"},
+		{"no allowed repositories", []string{"gpt-oss-120b"}, nil, "no allowed model enclaves"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckTinfoilModels(&m, tc.declared, tc.allowed)
+			_, err := CheckTinfoilModels(&m, tc.declared, tc.allowed)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("err = %v, want it to mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// Since the registry move the map names a project beside a repo that the
+// router no longer verifies against (2026-12-03 fixture). The project is the
+// pin; the repo is admitted for one transition and reported.
+func TestCheckTinfoilModels_RegistryProjects(t *testing.T) {
+	raw, err := os.ReadFile(tinfoilRegistryMapFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m TinfoilRouterMap
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if e := m.Models["deepseek-v4-1-flash"]; e.Repo != "tinfoilsh/confidential-deepseek-v4-1-flash" ||
+		e.Project != "tinfoil-inference/deepseek-v4-1-flash" || e.Revision != "v0.0.16" {
+		t.Fatalf("fixture entry decoded as %+v", e)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		declared   []string
+		allowed    []string
+		wantLegacy []string
+		wantErr    string
+	}{
+		{name: "the project", declared: []string{"deepseek-v4-1-flash"},
+			allowed: []string{"tinfoil-inference/deepseek-v4-1-flash"}},
+		{name: "the old repo label", declared: []string{"deepseek-v4-1-flash"},
+			allowed:    []string{"tinfoilsh/confidential-deepseek-v4-1-flash"},
+			wantLegacy: []string{"deepseek-v4-1-flash: tinfoilsh/confidential-deepseek-v4-1-flash (verified as tinfoil-inference/deepseek-v4-1-flash)"}},
+		{name: "one of each", declared: []string{"deepseek-v4-1-flash", "glm-5-3"},
+			allowed:    []string{"tinfoil-inference/deepseek-v4-1-flash", "tinfoilsh/confidential-glm5-3-nvfp4"},
+			wantLegacy: []string{"glm-5-3: tinfoilsh/confidential-glm5-3-nvfp4 (verified as tinfoil-inference/glm-5-3)"}},
+		{name: "both, the project wins", declared: []string{"glm-5-3"},
+			allowed: []string{"tinfoilsh/confidential-glm5-3-nvfp4", "tinfoil-inference/glm-5-3"}},
+		{name: "an entry with no project is pinned by its repo", declared: []string{"websearch"},
+			allowed: []string{"tinfoilsh/confidential-websearch"}},
+		{name: "a project for an entry that has none", declared: []string{"websearch"},
+			allowed: []string{"tinfoil-inference/websearch"}, wantErr: `"tinfoilsh/confidential-websearch", which is not in`},
+		{name: "another model's project", declared: []string{"kimi-k3-1-pro"},
+			allowed: []string{"tinfoil-inference/deepseek-v4-1-flash"}, wantErr: `"tinfoil-inference/kimi-k3-1-pro", which is not in`},
+		{name: "another model's repo", declared: []string{"kimi-k3-1-pro"},
+			allowed: []string{"tinfoilsh/confidential-deepseek-v4-1-flash"}, wantErr: `"tinfoil-inference/kimi-k3-1-pro", which is not in`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			legacy, err := CheckTinfoilModels(&m, tc.declared, tc.allowed)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want it to mention %s", err, tc.wantErr)
+				}
+				if legacy != nil {
+					t.Errorf("a refusal also reported legacy admissions %q", legacy)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, a := range legacy {
+				got = append(got, a.String())
+			}
+			if !slices.Equal(got, tc.wantLegacy) {
+				t.Errorf("legacy = %q, want %q", got, tc.wantLegacy)
+			}
+		})
+	}
+}
+
+// The old label constrains nothing the router verifies, so behind it only a
+// project in Tinfoil's registry is admitted.
+func TestCheckTinfoilModels_ALegacyLabelAdmitsOnlyARegistryProject(t *testing.T) {
+	m := &TinfoilRouterMap{Models: map[string]TinfoilRouterEntry{
+		"m": {Repo: "tinfoilsh/confidential-m", Tag: "v0.15.5", Project: "someone-else/m", Revision: "v1"},
+	}}
+	_, err := CheckTinfoilModels(m, []string{"m"}, []string{"tinfoilsh/confidential-m"})
+	if err == nil || !strings.Contains(err.Error(), `"someone-else/m", which is not in`) {
+		t.Fatalf("err = %v, want a refusal naming the project", err)
+	}
+	// Listed by name, a project of any owner is the operator's choice.
+	if legacy, err := CheckTinfoilModels(m, []string{"m"}, []string{"someone-else/m"}); err != nil || legacy != nil {
+		t.Errorf("listed project: legacy %v, err %v", legacy, err)
+	}
+}
+
+// A legacy model is held to the project it was first admitted with: behind
+// an unchanged label, a move to another project is refused, and the refusal
+// leaves the binding and the standing pin alone.
+func TestTinfoilGate_HoldsALegacyLabelToItsFirstProject(t *testing.T) {
+	g := &TinfoilGate{}
+	first := []TinfoilLegacyAdmission{{Model: "m", Repo: "tinfoilsh/confidential-m", Project: "tinfoil-inference/m"}}
+	if err := g.bindLegacy(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.bindLegacy(first); err != nil {
+		t.Fatalf("the same project on refresh: %v", err)
+	}
+	moved := []TinfoilLegacyAdmission{
+		{Model: "n", Repo: "tinfoilsh/confidential-n", Project: "tinfoil-inference/n"},
+		{Model: "m", Repo: "tinfoilsh/confidential-m", Project: "tinfoil-inference/other"},
+	}
+	err := g.bindLegacy(moved)
+	if err == nil || !strings.Contains(err.Error(), `"tinfoil-inference/other"`) || !strings.Contains(err.Error(), `as "tinfoil-inference/m"`) {
+		t.Fatalf("err = %v, want a refusal naming both projects", err)
+	}
+	if _, ok := g.legacyProjects["n"]; ok || g.legacyProjects["m"] != "tinfoil-inference/m" {
+		t.Errorf("a refused run changed the bindings: %v", g.legacyProjects)
+	}
+	// A model no longer admitted on its label (the operator listed the
+	// project) leaves the binding, which then constrains nothing.
+	if err := g.bindLegacy(nil); err != nil {
+		t.Errorf("no legacy models: %v", err)
 	}
 }
 
@@ -1113,13 +1231,17 @@ func TestTinfoilGate_PinAndModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newRouter := func(t *testing.T, status int) (*Client, string, *string) {
+	registryJSON, err := os.ReadFile(tinfoilRegistryMapFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRouterServing := func(t *testing.T, status int, body []byte) (*Client, string, *string) {
 		t.Helper()
 		var path string
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			path = r.URL.Path
 			w.WriteHeader(status)
-			_, _ = w.Write(mapJSON)
+			_, _ = w.Write(body)
 		}))
 		t.Cleanup(srv.Close)
 		c, err := NewClient(srv.URL+"/v1", "")
@@ -1133,7 +1255,38 @@ func TestTinfoilGate_PinAndModels(t *testing.T) {
 		c.PinSPKI(previous)
 		return c, SPKIDigest(srv.Certificate()), &path
 	}
+	newRouter := func(t *testing.T, status int) (*Client, string, *string) {
+		t.Helper()
+		return newRouterServing(t, status, mapJSON)
+	}
 
+	t.Run("a legacy admission is recorded on the verdict", func(t *testing.T) {
+		c, spki, _ := newRouterServing(t, http.StatusOK, registryJSON)
+		g := &TinfoilGate{Client: c, Policy: TinfoilPolicy{ModelRepos: []string{"tinfoilsh/confidential-gpt-oss-120b"}}, DeclaredModels: []string{"gpt-oss-120b"}}
+		v := &Verdict{SPKI: spki}
+		if err := g.pinAndGateModels(t.Context(), v); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"gpt-oss-120b: tinfoilsh/confidential-gpt-oss-120b (verified as tinfoil-inference/gpt-oss-120b)"}
+		if !slices.Equal(v.LegacyModelRepos, want) {
+			t.Errorf("LegacyModelRepos = %q, want %q", v.LegacyModelRepos, want)
+		}
+	})
+	t.Run("a legacy model moved to another project rolls the pin back", func(t *testing.T) {
+		c, spki, _ := newRouterServing(t, http.StatusOK, registryJSON)
+		g := &TinfoilGate{Client: c, Policy: TinfoilPolicy{ModelRepos: []string{"tinfoilsh/confidential-gpt-oss-120b"}}, DeclaredModels: []string{"gpt-oss-120b"},
+			legacyProjects: map[string]string{"gpt-oss-120b": "tinfoil-inference/gpt-oss-120b-old"}}
+		v := &Verdict{SPKI: spki}
+		if err := g.pinAndGateModels(t.Context(), v); err == nil || !strings.Contains(err.Error(), "gpt-oss-120b-old") {
+			t.Fatalf("err = %v, want the binding refusal", err)
+		}
+		if c.PinnedSPKI() != previous {
+			t.Error("a refused run left its pin installed")
+		}
+		if v.LegacyModelRepos != nil {
+			t.Errorf("a refused run reported legacy admissions %q", v.LegacyModelRepos)
+		}
+	})
 	t.Run("an allowed catalog keeps the new pin", func(t *testing.T) {
 		c, spki, path := newRouter(t, http.StatusOK)
 		g := &TinfoilGate{Client: c, Policy: TinfoilPolicy{ModelRepos: []string{"tinfoilsh/confidential-gpt-oss-120b"}}, DeclaredModels: []string{"gpt-oss-120b"}}

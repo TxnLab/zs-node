@@ -365,14 +365,16 @@ tee:
   #   protocol: aci/1
   #
   #   # require_model_repos: tinfoil/v3's version of the next field,
-  #   # and refused under aci/1. The GitHub repositories whose model
-  #   # enclaves the router may send your models to, as "owner/name".
+  #   # and refused under aci/1. The model enclaves the router may send
+  #   # your models to, as "owner/name": each model's config-registry
+  #   # project ("tinfoil-inference/<name>"), or its GitHub repository
+  #   # for a model whose map entry names no project.
   #   # Required for the same reason: appraising the router says which
   #   # code reads the prompt first, and the router then picks a model
   #   # enclave from its own published map. The node reads that map
   #   # through the pinned connection at boot and at every refresh, and
   #   # refuses if any model you declare maps outside this list.
-  #   # require_model_repos: ["tinfoilsh/confidential-gpt-oss-120b"]
+  #   # require_model_repos: ["tinfoil-inference/gpt-oss-120b"]
   #
   #   # require_upstream_providers: WHICH OF THE GATEWAY'S OWN UPSTREAMS
   #   # MAY SERVE YOUR MODELS. This is the field that decides who reads
@@ -799,9 +801,10 @@ appraisal it did not perform:
   `require_model_repos` is Tinfoil-only), because a field the verifier ignores
   would read as a constraint to anyone checking your measured config.
 - **Under `tinfoil/v3`, `require_model_repos` must be non-empty**, and each entry
-  must be a GitHub `owner/name`. The reason is the next bullet's: the router
-  forwards to a model enclave of its own choosing, and this list is what holds
-  that choice to repositories you named.
+  must be an `owner/name`: a config-registry project or a GitHub repository.
+  The reason is the next bullet's: the router forwards to a model enclave of
+  its own choosing, and this list is what holds that choice to enclaves you
+  named.
 - **Under `aci/1`, `require_upstream_providers` must be non-empty**, and no entry may be
   blank. This is the field that decides **who reads the prompt**, and an empty
   list is the failure that looks most like a default. An ACI/1 gateway is a
@@ -1671,7 +1674,7 @@ refuse a response already on the wire. It de-routes the upstream instead.
 `protocol: tinfoil/v3` points the node at a Tinfoil router, for example
 `llm.openai.base_url: https://inference.tinfoil.sh/v1` with your own Tinfoil API
 key in `NODE_LLM_OPENAI_API_KEY`, and `require_model_repos` naming the model
-repositories you serve. The node runs as a cheap CPU CVM (`tdx.small`), and
+enclaves you serve. The node runs as a cheap CPU CVM (`tdx.small`), and
 the GPU work, billed per token, happens in Tinfoil's enclaves. The models
 advertise the `upstream_attested` retention tier, which a payer shows only
 after verifying this node itself. On ACI/1, naming any
@@ -1703,9 +1706,20 @@ What the node checks at boot and at every `refresh_interval`:
   connection presents. Every request then goes over a connection pinned to it.
 - **The model map.** The router's published map
   (`/.well-known/tinfoil-proxy`), read through the pinned connection, must
-  send every model you declare to a repository in `require_model_repos`. It
-  is read only at these checks, so a map changed in between goes unseen for
-  up to one `refresh_interval`.
+  send every model you declare to an enclave in `require_model_repos`. Most
+  entries name a config-registry `project`, which is what the router verifies
+  that model's enclaves against, beside an older `repo` that it no longer
+  verifies against. The node pins the project, or the repo for an entry with
+  no project. For now it also accepts the old repo name, with a warning at
+  boot, in `zs-node doctor`, and at a refresh where the set changes; a later
+  release will refuse it, so replace each one with the project the warning
+  names. While it accepts one, the project must be in Tinfoil's registry
+  (`tinfoil-inference/`) and must stay the one it was first admitted with: a
+  model moved to another project behind the same repo name stops your node
+  serving until you restart it or list the project. A config that names
+  projects needs this zs-node release or later; an older one reads the repo
+  alone and refuses to start. The map is read only at these checks, so a map
+  changed in between goes unseen for up to one `refresh_interval`.
 - **Cache salting.** The router's measured config must set
   `CACHE_SALT_ENABLED: "true"`. Without it the router ignores
   `user_cache_secret`, and every caller shares one prompt cache.
@@ -1757,18 +1771,21 @@ signing mnemonic in your environment.
 
 `init --tee dstack-tdx` writes the `tee:` block and fits the config to the
 compose:
-- It reads the router's model map and lists the repository of each model you
-  serve in `require_model_repos`.
-- It reads each model's `source:` from `tinfoil-config.yml` in that model's
-  enclave repository on GitHub, at the release the map names. That is the
-  file Tinfoil measures into the enclave, but init reads it unverified, so the
-  source is a proposal you attest by serving it, as with any other source.
-  Tinfoil's ids, such as `gpt-oss-120b`, name no Hugging Face repository, so
-  without a source the provenance gate drops them. The revision the file pins
-  is left out, because it changes with each Tinfoil release.
+- It reads the router's model map and lists the config-registry project of
+  each model you serve in `require_model_repos`, or its repository where the
+  map names no project.
+- It reads each model's `source:` from its enclave config on GitHub: for a
+  project, `model-configs/<name>.json` in `tinfoilsh/inference`; otherwise
+  `tinfoil-config.yml` in the model's repository at the release the map names.
+  That config is what Tinfoil measures into the enclave, but init reads it
+  unverified, so the source is a proposal you attest by serving it, as with
+  any other source. Tinfoil's ids, such as `gpt-oss-120b`, name no Hugging
+  Face repository, so without a source the provenance gate drops them. The
+  revision the config pins is left out, because it changes with each Tinfoil
+  release.
 - A model the map lacks is refused if you named it in `--models`, and left
-  out otherwise, since the node refuses to start on a model it cannot pin to a
-  repository.
+  out otherwise, since the node refuses to start on a model it cannot pin to
+  an enclave.
 - It sets `server.listen: 0.0.0.0:9090`, puts the ledger and evidence cache on
   `/data`, and sets drain timings that finish inside the compose's 170 s stop
   grace.
@@ -1840,16 +1857,20 @@ the node, and costs Responses callers the reasoning-effort setting.
 
 What it does **not** check: there is no per-response receipt. The node
 verifies the router; the router verifies the model enclaves it forwards to,
-and that second appraisal is Tinfoil's, not ours. It is also weaker than the
-node's appraisal of the router. At router v0.0.179:
-- it accepts any signed release of a model's repository from the last seven
+and that second appraisal is Tinfoil's, not ours. Most model enclaves'
+configs are endorsed by Tinfoil's config registry, under a signing key Tinfoil
+holds, rather than by a Sigstore-signed GitHub release; the config itself is
+carried in the enclave's attestation. How the router appraises those enclaves
+has not been measured. It was weaker than the node's appraisal of the router
+at router v0.0.179, before the registry, when:
+- it accepted any signed release of a model's repository from the last seven
   days, an older one included;
-- it holds AMD hosts to a lower firmware floor. On 2026-11-29 some model
+- it held AMD hosts to a lower firmware floor. On 2026-11-29 some model
   enclaves, `gemma4-31b` among them, ran AMD firmware below fixes AMD has
   published;
-- a model enclave that fails a re-check keeps serving until its last good
-  check expires;
-- the router does not check the GPU evidence a model enclave publishes. The
+- a model enclave that failed a re-check kept serving until its last good
+  check expired;
+- the router did not check the GPU evidence a model enclave publishes. The
   enclave checks its own GPUs once, at boot, with NVIDIA's verifier.
 
 Attached files go to Tinfoil's `doc-upload` enclave, and Tinfoil's own web

@@ -264,9 +264,15 @@ type TEEUpstreamAttestationConfig struct {
 	RequireUpstreamProviders []string `yaml:"require_upstream_providers"`
 
 	// RequireModelRepos is require_upstream_providers' tinfoil/v3 twin:
-	// the GitHub repositories ("owner/name") whose model enclaves the
-	// router may route this node's declared models to, matched against
-	// the router's published map (upstreamattest.CheckTinfoilModels).
+	// the enclave identities the router may route this node's declared
+	// models to, matched against the router's published map
+	// (upstreamattest.CheckTinfoilModels). An identity is the entry's
+	// config-registry project ("tinfoil-inference/<name>") where it names
+	// one, else its GitHub repository ("owner/name"); the field keeps its
+	// name because deployed configs carry it. For now an entry's old
+	// repository label is also accepted beside a project, with a warning;
+	// a config naming projects does not boot on a zs-node older than this
+	// change, which read the repository alone.
 	//
 	// The same reasoning makes it required. Appraising the router says
 	// which code reads the prompt first; the router then forwards to a
@@ -5791,7 +5797,8 @@ func validateUpstreamAttestation(cfg *Config) error {
 	return validateUpstreamRoute(cfg)
 }
 
-// tinfoilRepoName is a GitHub "owner/name". Anything looser would let a
+// tinfoilRepoName is an "owner/name": a GitHub repository or a Tinfoil
+// config-registry project, which share the form. Anything looser would let a
 // require_model_repos entry match nothing the router can name, which reads as
 // a constraint while refusing every boot.
 var tinfoilRepoName = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
@@ -5804,12 +5811,12 @@ func validateTinfoilUpstream(ua TEEUpstreamAttestationConfig) error {
 		return fmt.Errorf("tee.upstream_attestation.allow_root_backdoor_env names dstack root-shell channels, which a Tinfoil router does not have; tinfoil/v3 ignores it")
 	}
 	if len(ua.RequireModelRepos) == 0 {
-		return fmt.Errorf("tee.upstream_attestation requires a non-empty require_model_repos under tinfoil/v3: appraising the router does not establish which model enclave it forwards to. List the repositories (for example %q) whose enclaves may serve this node's models",
-			"tinfoilsh/confidential-gpt-oss-120b")
+		return fmt.Errorf("tee.upstream_attestation requires a non-empty require_model_repos under tinfoil/v3: appraising the router does not establish which model enclave it forwards to. List the config-registry projects (for example %q), or the repository for a model whose map entry names no project, whose enclaves may serve this node's models",
+			"tinfoil-inference/gpt-oss-120b")
 	}
 	for i, r := range ua.RequireModelRepos {
 		if !tinfoilRepoName.MatchString(r) {
-			return fmt.Errorf("tee.upstream_attestation.require_model_repos[%d] = %q is not a GitHub owner/name", i, r)
+			return fmt.Errorf("tee.upstream_attestation.require_model_repos[%d] = %q is not an owner/name: a config-registry project or a GitHub repository", i, r)
 		}
 	}
 	return nil

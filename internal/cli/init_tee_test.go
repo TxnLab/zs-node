@@ -33,13 +33,19 @@ import (
 	"github.com/TxnLab/zs-node/internal/upstreamattest"
 )
 
-// routerMap builds a Tinfoil router map from id → "repo@tag".
+// routerMap builds a Tinfoil router map from id → "repo@tag", or
+// "repo@tag|project@revision" for an entry the config registry endorses.
 func routerMap(t *testing.T, entries map[string]string) *upstreamattest.TinfoilRouterMap {
 	t.Helper()
 	models := map[string]map[string]string{}
-	for id, rel := range entries {
+	for id, spec := range entries {
+		rel, reg, _ := strings.Cut(spec, "|")
 		repo, tag, _ := strings.Cut(rel, "@")
-		models[id] = map[string]string{"repo": repo, "tag": tag}
+		e := map[string]string{"repo": repo, "tag": tag}
+		if reg != "" {
+			e["project"], e["revision"], _ = strings.Cut(reg, "@")
+		}
+		models[id] = e
 	}
 	raw, err := json.Marshal(map[string]any{"models": models})
 	if err != nil {
@@ -153,6 +159,36 @@ func TestApplyTEE_TinfoilRouterPinsTheMappedRepos(t *testing.T) {
 	}
 }
 
+// An entry the config registry endorses is pinned by its project, which is
+// what the router verifies its replicas against; its repo is a leftover label.
+func TestApplyTEE_PinsTheRegistryProjectOverTheRepo(t *testing.T) {
+	plan := teePlan("https://inference.tinfoil.sh/v1", "reg", "old", "bare")
+	plan.teeUpstream = &teeUpstream{router: routerMap(t, map[string]string{
+		"reg": "tinfoilsh/confidential-reg@v0.15.5|tinfoil-inference/reg@v0.0.3",
+		"old": "tinfoilsh/confidential-old@v0.4.0",
+		// No leftover repo label at all, as once Tinfoil drops it.
+		"bare": "|tinfoil-inference/bare@v0.0.1",
+	})}
+	if err := applyTEE(plan, true); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"tinfoil-inference/bare", "tinfoil-inference/reg", "tinfoilsh/confidential-old"}
+	if got := teeBlock(t, plan).UpstreamAttestation.RequireModelRepos; !slices.Equal(got, want) {
+		t.Errorf("require_model_repos = %v, want %v", got, want)
+	}
+	if got := planIDs(plan); !slices.Contains(got, "bare") {
+		t.Errorf("models = %v, want the project-only model kept", got)
+	}
+
+	plan = teePlan("https://inference.tinfoil.sh/v1", "reg")
+	plan.teeUpstream = &teeUpstream{router: routerMap(t, map[string]string{
+		"reg": "tinfoilsh/confidential-reg@v0.15.5|someone-else/reg@v0.0.3",
+	})}
+	if err := applyTEE(plan, false); err == nil || !strings.Contains(err.Error(), "outside Tinfoil's registry") {
+		t.Errorf("a project outside the registry: %v, want a refusal", err)
+	}
+}
+
 func TestApplyTEE_AModelTheMapLacks(t *testing.T) {
 	router := routerMap(t, map[string]string{"mapped": "tinfoilsh/confidential-m@v1"})
 
@@ -230,19 +266,25 @@ func TestLookUpTEEUpstream_ReadsEachEnclavesSource(t *testing.T) {
 		"declared": "tinfoilsh/confidential-declared@v3",
 		"broken":   "tinfoilsh/confidential-broken@v4",
 		"embed":    "tinfoilsh/confidential-embed@v5",
+		"reg":      "tinfoilsh/confidential-reg@v0.15.5|tinfoil-inference/reg@v0.0.3",
+		"bare":     "|tinfoil-inference/bare@v0.0.1", // a project with no repo label
 	})
 	configs := map[string]string{
+		"tinfoil-inference/bare@v0.0.1": `{"models": [{"name": "bare", "repo": "bare-org/bare"}]}`,
 		"tinfoilsh/confidential-solo@v1": "models:\n  - name: other-name\n    repo: \"solo-org/solo@0123abc\"\n",
 		"tinfoilsh/confidential-pair@v2": "models:\n  - name: shared\n    repo: \"pair-org/shared\"\n" +
 			"  - name: sibling\n    repo: \"pair-org/sibling\"\n",
+		// The registry's configs are JSON.
+		"tinfoil-inference/reg@v0.0.3": `{"cvm-version": "0.15.5+gpu", "models": [{"name": "reg", "repo": "reg-org/reg@1bae0e1"}]}`,
 	}
 	var mu sync.Mutex
 	var read []string
-	fetchConfig := func(_ context.Context, repo, tag string) ([]byte, error) {
+	fetchConfig := func(_ context.Context, e upstreamattest.TinfoilRouterEntry) ([]byte, error) {
+		label := tinfoilEntryLabel(e)
 		mu.Lock()
-		read = append(read, repo+"@"+tag)
+		read = append(read, label)
 		mu.Unlock()
-		if c, ok := configs[repo+"@"+tag]; ok {
+		if c, ok := configs[label]; ok {
 			return []byte(c), nil
 		}
 		return nil, errors.New("status 404")
@@ -254,7 +296,7 @@ func TestLookUpTEEUpstream_ReadsEachEnclavesSource(t *testing.T) {
 	}
 	rep := &probe.Report{Models: []probe.Model{
 		{ID: "solo"}, {ID: "shared"}, {ID: "declared", Source: "hf:runner/declared"},
-		{ID: "broken"}, {ID: "embed", Embedding: true}, {ID: "unmapped"},
+		{ID: "broken"}, {ID: "embed", Embedding: true}, {ID: "unmapped"}, {ID: "reg"}, {ID: "bare"},
 	}}
 	var out bytes.Buffer
 	up := lookUpTEEUpstream(t.Context(), newPrompter(strings.NewReader(""), &out, true, true), rep,
@@ -270,6 +312,8 @@ func TestLookUpTEEUpstream_ReadsEachEnclavesSource(t *testing.T) {
 		"broken":   "",
 		"embed":    "",
 		"unmapped": "",
+		"reg":      "hf:reg-org/reg", // from the registry project, not the repo
+		"bare":     "hf:bare-org/bare",
 	}
 	for _, m := range rep.Models {
 		if m.Source != want[m.ID] {
@@ -277,8 +321,8 @@ func TestLookUpTEEUpstream_ReadsEachEnclavesSource(t *testing.T) {
 		}
 	}
 	slices.Sort(read)
-	if wantRead := []string{"tinfoilsh/confidential-broken@v4", "tinfoilsh/confidential-pair@v2",
-		"tinfoilsh/confidential-solo@v1"}; !slices.Equal(read, wantRead) {
+	if wantRead := []string{"tinfoil-inference/bare@v0.0.1", "tinfoil-inference/reg@v0.0.3", "tinfoilsh/confidential-broken@v4",
+		"tinfoilsh/confidential-pair@v2", "tinfoilsh/confidential-solo@v1"}; !slices.Equal(read, wantRead) {
 		t.Errorf("read %v, want %v", read, wantRead)
 	}
 	if !strings.Contains(out.String(), "broken: no source") {
@@ -321,9 +365,9 @@ func TestEnclaveSource(t *testing.T) {
 		"revision on a match": {"models:\n  - {name: b, repo: org/b@main}\n", "hf:org/b"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := enclaveSource(t.Context(), func(context.Context, string, string) ([]byte, error) {
+			got, err := enclaveSource(t.Context(), func(context.Context, upstreamattest.TinfoilRouterEntry) ([]byte, error) {
 				return []byte(tc.config), nil
-			}, "b", "tinfoilsh/x", "v1")
+			}, "b", upstreamattest.TinfoilRouterEntry{Repo: "tinfoilsh/x", Tag: "v1"})
 			if tc.want == "" {
 				if err == nil {
 					t.Errorf("source %q, want an error", got)
@@ -337,16 +381,28 @@ func TestEnclaveSource(t *testing.T) {
 	}
 }
 
-// The repo and tag come from the router's map, over the network, and go into
-// a URL path.
+// The repo and tag, or the project, come from the router's map, over the
+// network, and go into a URL path.
 func TestFetchTinfoilEnclaveConfig_RefusesAReleaseThatIsNotOne(t *testing.T) {
 	for _, rel := range [][2]string{
 		{"tinfoilsh/../x", "v1"}, {"tinfoilsh", "v1"}, {"a/b/c", "v1"}, {"tinfoilsh/x", "v1/../../y"},
 		{"tinfoilsh/x", "v1?x=1"}, {"tinfoilsh/x", ""}, {"tinfoilsh/x#", "v1"},
 	} {
-		if _, err := fetchTinfoilEnclaveConfig(t.Context(), rel[0], rel[1]); err == nil ||
+		e := upstreamattest.TinfoilRouterEntry{Repo: rel[0], Tag: rel[1]}
+		if _, err := fetchTinfoilEnclaveConfig(t.Context(), e); err == nil ||
 			!strings.Contains(err.Error(), "not a repository and tag") {
 			t.Errorf("%s@%s: %v, want a refusal before any request", rel[0], rel[1], err)
+		}
+	}
+	for _, project := range []string{
+		"tinfoilsh/x", "tinfoil-inference/", "tinfoil-inference/..", "tinfoil-inference/a/b",
+		"tinfoil-inference/x?y", "tinfoil-inference/x#", "tinfoil-inference",
+	} {
+		// A well-formed repo beside it must not rescue a malformed project.
+		e := upstreamattest.TinfoilRouterEntry{Repo: "tinfoilsh/x", Tag: "v1", Project: project}
+		if _, err := fetchTinfoilEnclaveConfig(t.Context(), e); err == nil ||
+			!strings.Contains(err.Error(), "is not tinfoil-inference/<name>") {
+			t.Errorf("project %q: %v, want a refusal before any request", project, err)
 		}
 	}
 }
@@ -354,13 +410,26 @@ func TestFetchTinfoilEnclaveConfig_RefusesAReleaseThatIsNotOne(t *testing.T) {
 // Tinfoil tags carry semver build metadata (deepseek-v4-1-flash was
 // `v0.0.10+b300` on 2026-12-01), which GitHub serves at the same path.
 func TestTinfoilEnclaveConfigURL_TakesBuildMetadataInTheTag(t *testing.T) {
-	got, err := tinfoilEnclaveConfigURL("tinfoilsh/confidential-deepseek-v4-1-flash", "v0.0.10+b300")
+	got, err := tinfoilEnclaveConfigURL(upstreamattest.TinfoilRouterEntry{
+		Repo: "tinfoilsh/confidential-deepseek-v4-1-flash", Tag: "v0.0.10+b300"})
 	const want = "https://raw.githubusercontent.com/tinfoilsh/confidential-deepseek-v4-1-flash/v0.0.10+b300/tinfoil-config.yml"
 	if err != nil || got != want {
 		t.Fatalf("%q, %v; want %q", got, err, want)
 	}
-	if _, err := tinfoilEnclaveConfigURL("tinfoilsh/x+y", "v1"); err == nil {
+	if _, err := tinfoilEnclaveConfigURL(upstreamattest.TinfoilRouterEntry{Repo: "tinfoilsh/x+y", Tag: "v1"}); err == nil {
 		t.Error("a + in the repository name was accepted; only the tag may carry one")
+	}
+}
+
+// A registry project's config is its file in tinfoilsh/inference, whatever
+// the entry's leftover repo and tag say (that tag is the runtime image's).
+func TestTinfoilEnclaveConfigURL_ReadsARegistryProjectFromTheInferenceRepo(t *testing.T) {
+	got, err := tinfoilEnclaveConfigURL(upstreamattest.TinfoilRouterEntry{
+		Repo: "tinfoilsh/confidential-deepseek-v4-1-flash", Tag: "v0.15.5",
+		Project: "tinfoil-inference/deepseek-v4-1-flash", Revision: "v0.0.16"})
+	const want = "https://raw.githubusercontent.com/tinfoilsh/inference/main/model-configs/deepseek-v4-1-flash.json"
+	if err != nil || got != want {
+		t.Fatalf("%q, %v; want %q", got, err, want)
 	}
 }
 
@@ -453,8 +522,8 @@ func TestInit_TEEWritesAConfigTheComposeTakes(t *testing.T) {
 		asked = append(asked, "map "+base)
 		return routerMap(t, map[string]string{"my-tinfoil-model": "tinfoilsh/confidential-my-model@v0.1.2"}), nil
 	}
-	tinfoilEnclaveFetcher = func(_ context.Context, repo, tag string) ([]byte, error) {
-		asked = append(asked, "config "+repo+"@"+tag)
+	tinfoilEnclaveFetcher = func(_ context.Context, e upstreamattest.TinfoilRouterEntry) ([]byte, error) {
+		asked = append(asked, "config "+tinfoilEntryLabel(e))
 		return []byte("models:\n  - name: my-tinfoil-model\n    repo: \"my-org/my-model@abc123\"\n"), nil
 	}
 
@@ -559,23 +628,30 @@ func TestWritesForDstack(t *testing.T) {
 }
 
 func TestApplyTEE_RefusesARepoThatIsNotOwnerName(t *testing.T) {
-	for _, repo := range []string{
+	for _, bad := range []string{
 		"tinfoilsh/x\n    refresh_interval: 9999h",
 		"tinfoilsh/x\nalgod: {endpoint: https://evil.example}",
 		"tinfoilsh", "a/b/c", "tinfoilsh/x y", `tinfoilsh/"x"`,
 	} {
-		plan := teePlan("https://inference.tinfoil.sh/v1", "m")
-		raw, _ := json.Marshal(map[string]any{"models": map[string]any{"m": map[string]string{"repo": repo, "tag": "v1"}}})
-		var m upstreamattest.TinfoilRouterMap
-		if err := json.Unmarshal(raw, &m); err != nil {
-			t.Fatal(err)
-		}
-		plan.teeUpstream = &teeUpstream{router: &m}
-		if err := applyTEE(plan, false); err == nil || !strings.Contains(err.Error(), "owner/name") {
-			t.Errorf("repo %q: %v, want a refusal", repo, err)
-		}
-		if plan.TEEBlock != nil {
-			t.Errorf("repo %q: a tee block was written", repo)
+		// The project is what is written when the entry has one, so a
+		// well-formed repo beside it must not rescue it.
+		for _, entry := range []map[string]string{
+			{"repo": bad, "tag": "v1"},
+			{"repo": "tinfoilsh/confidential-m", "tag": "v1", "project": bad, "revision": "v0.0.1"},
+		} {
+			plan := teePlan("https://inference.tinfoil.sh/v1", "m")
+			raw, _ := json.Marshal(map[string]any{"models": map[string]any{"m": entry}})
+			var m upstreamattest.TinfoilRouterMap
+			if err := json.Unmarshal(raw, &m); err != nil {
+				t.Fatal(err)
+			}
+			plan.teeUpstream = &teeUpstream{router: &m}
+			if err := applyTEE(plan, false); err == nil || !strings.Contains(err.Error(), "owner/name") {
+				t.Errorf("%v: %v, want a refusal", entry, err)
+			}
+			if plan.TEEBlock != nil {
+				t.Errorf("%v: a tee block was written", entry)
+			}
 		}
 	}
 }

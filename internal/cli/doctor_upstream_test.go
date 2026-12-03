@@ -87,6 +87,19 @@ func TestCheckUpstreamAttestation(t *testing.T) {
 			t.Errorf("row = %+v, %v", row, ok)
 		}
 	})
+	t.Run("a legacy repo label warns", func(t *testing.T) {
+		legacy := *pass
+		legacy.LegacyModelRepos = []string{"m: tinfoilsh/confidential-m (verified as tinfoil-inference/m)"}
+		rep := &doctorReport{}
+		checkUpstreamAttestationWith(t.Context(), rep, tinfoilDoctorCfg(), gateOf(fakeAppraiser{v: &legacy}, nil))
+		row, ok := findRowIn(rep, secUpstream, "model enclave pin")
+		if !ok || row.Status != statusWarn || row.Detail != legacy.LegacyModelRepos[0] {
+			t.Errorf("row = %+v, %v", row, ok)
+		}
+		if row, ok := findRowIn(rep, secUpstream, "upstream appraisal"); !ok || row.Status != statusOK {
+			t.Errorf("appraisal row = %+v, %v; a legacy admission still passes", row, ok)
+		}
+	})
 	t.Run("the daemon's key, not a placeholder", func(t *testing.T) {
 		cfg := tinfoilDoctorCfg()
 		cfg.LLM.OpenAI.APIKey = apiKeyPlaceholder
