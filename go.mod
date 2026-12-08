@@ -7,7 +7,7 @@ require (
 	filippo.io/age v1.4.0
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
 	github.com/PuerkitoBio/goquery v1.14.0
-	github.com/TxnLab/zerosignal/go v0.25.3-0.20261207185128-8eed8f7946e5
+	github.com/TxnLab/zerosignal/go v0.25.5-0.20261208062647-59a8e8fb2bad
 	github.com/algorand/go-algorand-sdk/v2 v2.14.0
 	github.com/andybalholm/brotli v1.3.0
 	github.com/caddyserver/certmagic v0.25.6
