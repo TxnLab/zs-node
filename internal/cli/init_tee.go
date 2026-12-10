@@ -61,9 +61,10 @@ func checkTEEFlag(mode string, relayOnly bool) error {
 	return nil
 }
 
-// teeUpstream is what --tee learned about the backend: its Tinfoil router
-// map, or why it has none.
+// teeUpstream is what --tee learned about the backend: its Tinfoil gateway
+// catalog or router map, or why it has neither.
 type teeUpstream struct {
+	gateway   map[string]gatewayCatalogEntry
 	router    *upstreamattest.TinfoilRouterMap
 	notRouter error
 }
@@ -267,14 +268,15 @@ func enclaveSource(ctx context.Context, fetch enclaveConfigFetcher, id string, e
 
 // applyTEE turns the plan into the dstack (Phala) confidential deployment:
 // tee.mode dstack-tdx with attested_passthrough to the interrogated upstream,
-// the deployment shape above, and, for a Tinfoil router, the
-// upstream_attestation block with require_model_repos filled from the router's
-// map. explicitModels says the operator named the models with --models, so a
-// model the map lacks is an error rather than something to drop.
+// the deployment shape above, and, for Tinfoil's gateway or router, the
+// upstream_attestation block with require_model_repos filled from the gateway's
+// catalog or the router's map. explicitModels says the operator named the
+// models with --models, so a model the map lacks is an error rather than
+// something to drop.
 //
 // It writes confidential mode only for an upstream the node can check: a
-// Tinfoil router, which it appraises, or xAI, whose zero retention it
-// confirms on every reply. The loader refuses attested_passthrough to anything
+// Tinfoil gateway's enclaves or router, which it appraises, or xAI, whose zero
+// retention it confirms on every reply. The loader refuses attested_passthrough to anything
 // else, and saying so here names the cause where validation would not.
 func applyTEE(plan *configPlan, explicitModels bool) error {
 	if plan.Provider != "openai_passthrough" {
@@ -295,19 +297,32 @@ func applyTEE(plan *configPlan, explicitModels bool) error {
 	llm := config.LLMConfig{Provider: plan.Provider}
 	llm.OpenAI.BaseURL = plan.BaseURL
 	switch {
-	case up.router != nil:
-		repos, err := tinfoilRepos(plan, up.router, explicitModels)
+	case up.gateway != nil:
+		projects, err := tinfoilRepos(plan, "the gateway's catalog", func(id string) (string, bool) {
+			e, ok := up.gateway[id]
+			return e.Project, ok && e.Project != ""
+		}, explicitModels)
 		if err != nil {
 			return err
 		}
-		plan.TEEBlock = renderTinfoilTEEBlock(repos)
+		plan.TEEBlock = renderTinfoilTEEBlock(config.TEEUpstreamProtocolTinfoilGatewayV1, projects)
+		upstream = "Tinfoil's gateway, sealing each prompt to a model enclave the node appraises at startup and every refresh"
+	case up.router != nil:
+		repos, err := tinfoilRepos(plan, "the router's model map", func(id string) (string, bool) {
+			e := up.router.Models[id]
+			return e.Identity(), e.Project != ""
+		}, explicitModels)
+		if err != nil {
+			return err
+		}
+		plan.TEEBlock = renderTinfoilTEEBlock(config.TEEUpstreamProtocolTinfoilV3, repos)
 		upstream = "a Tinfoil router, which the node appraises at startup and every refresh"
 	case llm.RequiresZeroDataRetention():
 		plan.TEEBlock = renderTEEBlock("")
 		upstream = "xAI, whose zero data retention the node confirms on every reply"
 	default:
-		return fmt.Errorf("--tee needs an upstream the node can check, and %s is neither a Tinfoil router "+
-			"(its model map did not answer: %v) nor xAI. A node in a CVM that forwards to any other "+
+		return fmt.Errorf("--tee needs an upstream the node can check, and %s is not a Tinfoil gateway, a "+
+			"Tinfoil router (its model map did not answer: %v) or xAI. A node in a CVM that forwards to any other "+
 			"upstream would advertise a confidential route it cannot back", plan.BaseURL, up.notRouter)
 	}
 
@@ -326,10 +341,12 @@ func applyTEE(plan *configPlan, explicitModels bool) error {
 }
 
 // tinfoilRepos is require_model_repos for the plan's text models: each one's
-// enclave identity (TinfoilRouterEntry.Identity), read off the router's map.
-// A model the map lacks would fail the node's startup, so it is dropped with
-// a note, or refused when the operator named it.
-func tinfoilRepos(plan *configPlan, m *upstreamattest.TinfoilRouterMap, explicitModels bool) ([]string, error) {
+// enclave identity, read off from (the router's map or the gateway's
+// catalog) by identityOf, which also says whether it is a registry project.
+// A model with no identity would fail the node's startup, so it is dropped
+// with a note, or refused when the operator named it.
+func tinfoilRepos(plan *configPlan, from string, identityOf func(model string) (id string, project bool),
+	explicitModels bool) ([]string, error) {
 	var repos, dropped []string
 	kept := plan.Models[:0:0]
 	for _, pm := range plan.Models {
@@ -337,25 +354,23 @@ func tinfoilRepos(plan *configPlan, m *upstreamattest.TinfoilRouterMap, explicit
 			kept = append(kept, pm)
 			continue
 		}
-		entry, ok := m.Models[pm.ID]
-		id := entry.Identity()
-		if !ok || id == "" {
+		id, project := identityOf(pm.ID)
+		if id == "" {
 			dropped = append(dropped, strconv.Quote(pm.ID))
 			continue
 		}
-		// The identity is the router's, read unpinned, and is written into
-		// the measured config: a value that is not owner/name could carry YAML.
+		// The identity is Tinfoil's, read unpinned, and is written into the
+		// measured config: a value that is not owner/name could carry YAML.
 		if owner, name, ok := strings.Cut(id, "/"); !ok ||
 			!tinfoilReleaseRef.MatchString(owner) || !tinfoilReleaseRef.MatchString(name) {
-			return nil, fmt.Errorf("the router's model map sends %q to %q, which is not an owner/name",
-				pm.ID, id)
+			return nil, fmt.Errorf("%s sends %q to %q, which is not an owner/name", from, pm.ID, id)
 		}
 		// Every project Tinfoil publishes is its registry's; one that is not
 		// is not something init should propose pinning, and its source
 		// lookup has already failed.
-		if entry.Project != "" && !strings.HasPrefix(id, upstreamattest.TinfoilRegistryOwner+"/") {
-			return nil, fmt.Errorf("the router's model map sends %q to project %q, outside Tinfoil's registry (%s/)",
-				pm.ID, id, upstreamattest.TinfoilRegistryOwner)
+		if project && !strings.HasPrefix(id, upstreamattest.TinfoilRegistryOwner+"/") {
+			return nil, fmt.Errorf("%s sends %q to project %q, outside Tinfoil's registry (%s/)",
+				from, pm.ID, id, upstreamattest.TinfoilRegistryOwner)
 		}
 		kept = append(kept, pm)
 		if !slices.Contains(repos, id) {
@@ -363,34 +378,45 @@ func tinfoilRepos(plan *configPlan, m *upstreamattest.TinfoilRouterMap, explicit
 		}
 	}
 	if len(dropped) > 0 && explicitModels {
-		return nil, fmt.Errorf("the router's model map has no entry for %s, and the node refuses to start on a "+
-			"model it cannot pin to an attested repository. Leave it out of --models", strings.Join(dropped, ", "))
+		return nil, fmt.Errorf("%s has no entry for %s, and the node refuses to start on a "+
+			"model it cannot pin to an attested repository. Leave it out of --models", from, strings.Join(dropped, ", "))
 	}
 	if len(repos) == 0 {
-		return nil, fmt.Errorf("none of the selected models is in the router's model map, so the node would " +
-			"have nothing it can serve confidentially")
+		return nil, fmt.Errorf("none of the selected models is in %s, so the node would "+
+			"have nothing it can serve confidentially", from)
 	}
 	if len(dropped) > 0 {
 		plan.Notes = append(plan.Notes, fmt.Sprintf(
-			"left out %s: the router's model map has no entry for them, and the node refuses to start on a "+
-				"model it cannot pin to an attested repository.", strings.Join(dropped, ", ")))
+			"left out %s: %s has no entry for them, and the node refuses to start on a "+
+				"model it cannot pin to an attested repository.", strings.Join(dropped, ", "), from))
 	}
 	plan.Models = kept
 	slices.Sort(repos)
 	return repos, nil
 }
 
-// renderTinfoilTEEBlock is renderTEEBlock with the Tinfoil appraisal.
-func renderTinfoilTEEBlock(repos []string) []byte {
+// renderTinfoilTEEBlock is renderTEEBlock with the Tinfoil appraisal under
+// protocol, tinfoil/v3 (the router) or tinfoil-gateway/v1 (the gateway).
+func renderTinfoilTEEBlock(protocol string, repos []string) []byte {
 	var b strings.Builder
-	b.WriteString("  # The node appraises the Tinfoil router at startup and every\n" +
-		"  # refresh_interval, and will not start, or keep serving, while it fails.\n" +
-		"  upstream_attestation:\n" +
-		"    protocol: " + config.TEEUpstreamProtocolTinfoilV3 + "\n" +
-		"    # The enclaves the router may send this node's models to, from its\n" +
-		"    # published model map: each entry's config-registry project, or its\n" +
-		"    # repository where it has none. A model it maps anywhere else is refused.\n" +
-		"    require_model_repos:\n")
+	if protocol == config.TEEUpstreamProtocolTinfoilGatewayV1 {
+		b.WriteString("  # The node appraises each model enclave the gateway lists, at startup and\n" +
+			"  # every refresh_interval, and seals every prompt to one it admitted.\n" +
+			"  upstream_attestation:\n" +
+			"    protocol: " + protocol + "\n" +
+			"    # The config-registry projects this node's models' enclaves must run,\n" +
+			"    # from the gateway's catalog. An enclave running anything else is refused.\n" +
+			"    require_model_repos:\n")
+	} else {
+		b.WriteString("  # The node appraises the Tinfoil router at startup and every\n" +
+			"  # refresh_interval, and will not start, or keep serving, while it fails.\n" +
+			"  upstream_attestation:\n" +
+			"    protocol: " + protocol + "\n" +
+			"    # The enclaves the router may send this node's models to, from its\n" +
+			"    # published model map: each entry's config-registry project, or its\n" +
+			"    # repository where it has none. A model it maps anywhere else is refused.\n" +
+			"    require_model_repos:\n")
+	}
 	for _, r := range repos {
 		b.WriteString("      - " + r + "\n")
 	}

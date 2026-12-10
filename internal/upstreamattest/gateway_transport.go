@@ -129,16 +129,22 @@ func (t *GatewayTransport) roundTrip(req *http.Request) (*http.Response, error) 
 		return nil, fmt.Errorf("%w: no attested enclave serves %q", ErrNoLease, model)
 	}
 	order := rendezvous(enclaves, prefix)
+	responses := strings.HasSuffix(req.URL.Path, "/responses")
 
 	next, rerouted, keyRetried := order[0], 0, false
+	tried := map[string]bool{next.Host: true}
 	for {
 		resp, err := t.send(req, sealed, model, prefix, next)
 		if err != nil {
 			// The replica no longer holds the key it attested: a redeploy
-			// since the last refresh. Another admitted replica still does.
+			// since the last refresh. Another admitted replica still does,
+			// though the gateway usually answers it with a 412 naming the
+			// redeployed one, which is refused below as already tried; the
+			// model is then unservable until the next refresh appraises it.
 			if ehbp.CodeOf(err) == ehbp.KeyConfigMismatch && !keyRetried {
-				if alt, ok := firstOther(order, next.Host); ok {
+				if alt, ok := firstUntried(order, tried); ok {
 					next, keyRetried = alt, true
+					tried[alt.Host] = true
 					continue
 				}
 			}
@@ -148,22 +154,36 @@ func (t *GatewayTransport) roundTrip(req *http.Request) (*http.Response, error) 
 			return nil, err
 		}
 		if ehbp.Authenticated(resp) {
-			return checkTerminator(resp, wantsStream(body))
+			return checkTerminator(resp, wantsStream(body), responses)
 		}
 		if resp.StatusCode == http.StatusPreconditionFailed {
 			to := resp.Header.Get(headerTinfoilSeal)
 			drain(resp)
 			// tinfoil-go re-verifies whatever host the gateway names. The
-			// node seals only to replicas it appraised, so a host outside
-			// the set is refused rather than appraised on the gateway's say.
+			// node seals only to replicas it appraised, so a host outside the
+			// set is refused rather than appraised on the gateway's say. The
+			// gateway takes the request only at the replica it names, so no
+			// other admitted replica stands in: the gate appraises every
+			// replica it can, and what it could not is unservable.
 			alt, ok := hostIn(enclaves, to)
-			if !ok || to == next.Host || rerouted == gatewayMaxReroutes {
+			why := ""
+			switch {
+			case !ok:
+				why = "not a replica this node admitted for it"
+			case tried[to]:
+				why = "a replica this request was already sent to"
+			case rerouted == gatewayMaxReroutes:
+				why = fmt.Sprintf("after %d reroutes", rerouted)
+			}
+			if why != "" {
 				if !gatewayHostForm.MatchString(to) || len(to) > 253 {
 					to = "a malformed host" // gateway-written; not logged verbatim
 				}
-				return nil, fmt.Errorf("upstreamattest: the gateway asked to reseal for %q, which is not a replica this node admitted for %q", to, model)
+				return nil, fmt.Errorf("upstreamattest: the gateway asked to reseal a %q request for %q, %s",
+					model, to, why)
 			}
 			next, rerouted = alt, rerouted+1
+			tried[alt.Host] = true
 			continue
 		}
 		return neutralGatewayError(resp), nil
@@ -334,9 +354,9 @@ func hostIn(enclaves []GatewayEnclave, host string) (GatewayEnclave, bool) {
 	return GatewayEnclave{}, false
 }
 
-func firstOther(order []GatewayEnclave, host string) (GatewayEnclave, bool) {
+func firstUntried(order []GatewayEnclave, tried map[string]bool) (GatewayEnclave, bool) {
 	for _, e := range order {
-		if e.Host != host {
+		if !tried[e.Host] {
 			return e, true
 		}
 	}
@@ -402,7 +422,8 @@ func wantsStream(body []byte) bool {
 }
 
 // checkTerminator holds an authenticated response to its format's end: a
-// stream must reach `data: [DONE]`, and anything else must be whole JSON.
+// stream must reach `data: [DONE]`, or for a Responses request its terminal
+// event, and anything else must be whole JSON.
 //
 // The format is the request's, never the response's Content-Type, which EHBP
 // does not authenticate: a gateway relabelling a cut stream as text/plain
@@ -410,10 +431,10 @@ func wantsStream(body []byte) bool {
 // answered with a JSON error before the stream starts, so only a stream that
 // says it is one is read as one; relabelled either way, the plaintext fails
 // the other format's check.
-func checkTerminator(resp *http.Response, stream bool) (*http.Response, error) {
+func checkTerminator(resp *http.Response, stream, responses bool) (*http.Response, error) {
 	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if stream && mt == "text/event-stream" {
-		resp.Body = &doneReader{body: resp.Body}
+		resp.Body = &doneReader{body: resp.Body, events: responses}
 		return resp, nil
 	}
 	resp.Header.Set("Content-Type", "application/json")
@@ -433,21 +454,35 @@ func checkTerminator(resp *http.Response, stream bool) (*http.Response, error) {
 	return resp, nil
 }
 
-// doneReader passes an SSE stream through and turns an end before a
-// `data: [DONE]` line into ErrUpstreamTruncated.
+// doneReader passes an SSE stream through and turns an end before its
+// terminator into ErrUpstreamTruncated: a `data: [DONE]` line, or, when events
+// is set, a Responses terminal event dispatched whole, its data and the blank
+// line after it, since an event's data may span several lines. Tinfoil's vLLM
+// enclaves end a Responses stream at that event and send no [DONE].
 type doneReader struct {
-	body io.ReadCloser
-	line []byte // the current line, kept only while it could still be [DONE]
-	long bool   // the current line is already too long to be one
-	done bool
-	err  error
+	body   io.ReadCloser
+	events bool
+	line   []byte // the current line's head, up to sseDoneMaxLine bytes
+	long   bool   // the current line is longer than its kept head
+	// inTerminal: the current event is a terminal one; terminalData: a whole
+	// data line of it has arrived.
+	inTerminal, terminalData bool
+	done                     bool
+	err                      error
+}
+
+// responsesTerminalEvents end a Responses stream: nothing follows any of them.
+var responsesTerminalEvents = map[string]bool{
+	"response.completed":  true,
+	"response.incomplete": true,
+	"response.failed":     true,
+	"error":               true,
 }
 
 const sseDoneLine = "data: [DONE]"
 
-// sseDoneMaxLine bounds the bytes kept of a line that may yet be [DONE]. It
-// only bounds memory, so it leaves room for the whitespace SSE allows around
-// the value and a CR.
+// sseDoneMaxLine bounds the bytes kept of a line: enough for [DONE] or an
+// event name with the whitespace SSE allows and a CR. It only bounds memory.
 const sseDoneMaxLine = 64
 
 func (r *doneReader) Read(p []byte) (int, error) {
@@ -457,7 +492,7 @@ func (r *doneReader) Read(p []byte) (int, error) {
 	n, err := r.body.Read(p)
 	for _, c := range p[:n] {
 		if c == '\n' {
-			r.endLine()
+			r.endLine(true)
 			continue
 		}
 		if r.long {
@@ -470,7 +505,7 @@ func (r *doneReader) Read(p []byte) (int, error) {
 		r.line = append(r.line, c)
 	}
 	if errors.Is(err, io.EOF) {
-		r.endLine()
+		r.endLine(false)
 		if !r.done {
 			r.err = ErrUpstreamTruncated
 			return n, r.err
@@ -482,13 +517,37 @@ func (r *doneReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (r *doneReader) endLine() {
-	if !r.long {
-		if v, ok := strings.CutPrefix(strings.TrimRight(string(r.line), "\r"), "data:"); ok && strings.TrimSpace(v) == "[DONE]" {
-			r.done = true
+// endLine reads the line just ended; whole says a newline ended it rather
+// than the body's end, which may have cut it.
+func (r *doneReader) endLine(whole bool) {
+	s := strings.TrimRight(string(r.line), "\r")
+	if v, ok := strings.CutPrefix(s, "data:"); ok && !r.long && strings.TrimSpace(v) == "[DONE]" {
+		r.done = true
+	}
+	if r.events {
+		switch {
+		case s == "" && !r.long:
+			if whole {
+				r.endEvent()
+			}
+		case strings.HasPrefix(s, "event:"):
+			name := strings.TrimSpace(strings.TrimPrefix(s, "event:"))
+			r.inTerminal, r.terminalData = !r.long && responsesTerminalEvents[name], false
+		case strings.HasPrefix(s, "data:"):
+			if r.inTerminal && whole {
+				r.terminalData = true
+			}
 		}
 	}
 	r.line, r.long = r.line[:0], false
+}
+
+// endEvent dispatches the current event, at a blank line.
+func (r *doneReader) endEvent() {
+	if r.inTerminal && r.terminalData {
+		r.done = true
+	}
+	r.inTerminal, r.terminalData = false, false
 }
 
 func (r *doneReader) Close() error { return r.body.Close() }

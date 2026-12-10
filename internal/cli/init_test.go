@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -300,8 +301,17 @@ func (f *fakeLLM) handle(w http.ResponseWriter, r *http.Request) {
 // upstream key, and the wizard deliberately never writes one to the file — so
 // the key has to come from the environment here exactly as it does in
 // production. Individual tests override it with t.Setenv.
+//
+// No backend is a Tinfoil gateway unless a test stubs one (stubGateway), so an
+// https backend in a test never sends a catalog read.
 func TestMain(m *testing.M) {
 	_ = os.Setenv(defaultAPIKeyEnv, "test-upstream-key")
+	tinfoilGatewayFetcher = func(context.Context, string) (map[string]gatewayCatalogEntry, error) {
+		return nil, errors.New("not a gateway")
+	}
+	tinfoilPlatformFetcher = func(context.Context, string, string) (string, error) {
+		return "", errors.New("no platform lookups in tests")
+	}
 	os.Exit(m.Run())
 }
 

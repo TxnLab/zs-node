@@ -50,6 +50,10 @@ const (
 	TinfoilAttestationPath = "/.well-known/tinfoil-attestation"
 	TinfoilRouterMapPath   = "/.well-known/tinfoil-proxy"
 
+	// TinfoilTDXQuoteFormat is a document's cpu_evidence.format on Intel TDX,
+	// the one platform a gateway replica is admitted on.
+	TinfoilTDXQuoteFormat = "https://tinfoil.sh/format/tdx-quote/v1"
+
 	// TinfoilRouterRepo is the repository whose release the router's
 	// measurement must be. It is a constant rather than config because it
 	// is what tinfoil/v3 MEANS here: an operator naming another repository
@@ -63,7 +67,7 @@ const (
 	tinfoilFormatV3         = "https://tinfoil.sh/predicate/attestation/v3"
 	tinfoilReportDataV1     = "https://tinfoil.sh/report-data/v1"
 	tinfoilSNPReport        = "https://tinfoil.sh/format/sev-snp-report/v1"
-	tinfoilTDXQuote         = "https://tinfoil.sh/format/tdx-quote/v1"
+	tinfoilTDXQuote         = TinfoilTDXQuoteFormat
 	tinfoilCodePredicate    = "https://tinfoil.sh/predicate/snp-tdx-multiplatform/v1"
 	tinfoilPlatformEndorsed = "https://tinfoil.sh/predicate/platform-endorsements/v1"
 

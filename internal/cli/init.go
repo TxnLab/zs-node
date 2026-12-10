@@ -559,76 +559,114 @@ func interrogateWith(ctx context.Context, f initFlags, p *prompter, plan *config
 		return nil, err
 	}
 
-	apiKey := os.Getenv(f.apiKeyEnv)
-	if apiKey == "" && prior != nil && prior.LLM.OpenAI.APIKey != apiKeyPlaceholder {
-		// A --from config may declare the key in the file. That is a valid
-		// place for it (config.Load takes either), so reuse it rather than
-		// asking the operator to re-enter a key they already configured.
-		if apiKey = prior.LLM.OpenAI.APIKey; apiKey != "" {
-			p.printf("  (using llm.openai.api_key from %s)\n", f.from)
+	var rep *probe.Report
+	apiKey := ""
+	catalog, gwErr := map[string]gatewayCatalogEntry(nil), error(nil)
+	if lookForGateway(f, prior) {
+		catalog, gwErr = tinfoilGatewayFetcher(ctx, base)
+		// A gateway config whose gateway does not answer must not fall
+		// through to the probe, which would ask for a key and send the
+		// gateway unsealed requests it can only refuse.
+		if gwErr != nil && priorIsGateway(prior) && sameHost(base, prior.LLM.OpenAI.BaseURL) {
+			return nil, fmt.Errorf("%s is a Tinfoil gateway in %s, and its catalog did not answer: %w", base, f.from, gwErr)
 		}
 	}
-	if apiKey == "" {
-		// No key in the environment or the file, so ask for one to probe
-		// with. It's used only for this interrogation and is never written to
-		// the config; a blank answer means the backend needs no auth.
-		p.printf("  (%s is unset)\n", f.apiKeyEnv)
-		apiKey = p.askSecret("Upstream API key to probe with (input hidden; leave blank if none; not written to the config)")
-	}
-	if apiKey == "" {
-		p.printf("  (probing without an Authorization header)\n")
+	if catalog != nil && gwErr == nil {
+		if err := checkGatewayMode(f, prior, base); err != nil {
+			return nil, err
+		}
+		if fixed, ok := gatewayBase(base); ok {
+			p.printf("  (base URL corrected from %s to %s)\n", base, fixed)
+			base = fixed
+		}
+		// No key is asked for: nothing here is sent to the gateway but public
+		// reads of its catalog and of replicas' attestation documents. The
+		// node reads the key at startup.
+		p.printf("  %s is a Tinfoil inference gateway. It refuses any request not sealed to an\n"+
+			"  enclave the node appraises, so init reads its catalog in place of a probe.\n", base)
+		listed, listErr := tinfoilListFetcher(ctx)
+		var carried []string
+		if f.tee == "" && priorIsGateway(prior) {
+			carried = slices.Clone(prior.TEE.UpstreamAttestation.RequireModelRepos)
+		}
+		lk := gatewayLookups{listed: listed, listErr: listErr, config: tinfoilEnclaveFetcher, platform: tinfoilPlatformFetcher}
+		if rep, err = gatewayReport(ctx, p, base, catalog, lk, splitCSV(f.models), carried); err != nil {
+			return nil, err
+		}
+		plan.teeUpstream = &teeUpstream{gateway: catalog}
+		plan.ProbeMode = string(probe.ModePassive) // nothing was probed, whatever --probe asked
 	} else {
-		p.printf("  (probing with the supplied key; it will NOT be written to the config)\n")
-	}
-
-	// Active probes cost tokens against a paid endpoint. Local backends are
-	// free, so they run without asking.
-	if mode == probe.ModeFull && !probe.IsLocalTarget(ctx, base) {
-		p.printf("\n%s is not a local address. A full probe sends a few dozen\n", base)
-		p.printf("very small requests (1-16 output tokens each) per model, which costs money\n")
-		p.printf("(one probe asks for an over-large output budget to learn the model's\n")
-		p.printf("ceiling; a backend that clamps rather than refuses generates until the\n")
-		p.printf("probe hangs up, so that one costs a little more than the others)\n")
-		p.printf("on a metered backend.\n")
-		if !p.confirm("Run the full probe?", true) {
-			mode = probe.ModePassive
-			plan.ProbeMode = string(mode)
-			p.printf("  falling back to passive metadata only\n")
+		apiKey = os.Getenv(f.apiKeyEnv)
+		if apiKey == "" && prior != nil && prior.LLM.OpenAI.APIKey != apiKeyPlaceholder {
+			// A --from config may declare the key in the file. That is a valid
+			// place for it (config.Load takes either), so reuse it rather than
+			// asking the operator to re-enter a key they already configured.
+			if apiKey = prior.LLM.OpenAI.APIKey; apiKey != "" {
+				p.printf("  (using llm.openai.api_key from %s)\n", f.from)
+			}
 		}
-	}
+		if apiKey == "" {
+			// No key in the environment or the file, so ask for one to probe
+			// with. It's used only for this interrogation and is never written to
+			// the config; a blank answer means the backend needs no auth.
+			p.printf("  (%s is unset)\n", f.apiKeyEnv)
+			apiKey = p.askSecret("Upstream API key to probe with (input hidden; leave blank if none; not written to the config)")
+		}
+		if apiKey == "" {
+			p.printf("  (probing without an Authorization header)\n")
+		} else {
+			p.printf("  (probing with the supplied key; it will NOT be written to the config)\n")
+		}
 
-	cacheDir := ""
-	if home, err := os.UserCacheDir(); err == nil {
-		cacheDir = filepath.Join(home, "zs-node")
-	}
-	opts := probe.Options{
-		Mode:       mode,
-		Models:     splitCSV(f.models),
-		Offline:    f.offline,
-		CacheDir:   cacheDir,
-		CatalogURL: probe.DefaultCatalogURL,
-		Tracer:     tracer,
-		// The wizard WRITES translate_responses_to_chat, so it needs the
-		// evidence doctor uses to check it. Deciding it from the endpoint
-		// matrix alone was guessing from a trivial no-tools POST: that misses
-		// both a backend whose /responses collapses on the first tool round,
-		// and one whose emulation path a strict upstream rejects. Full mode
-		// only — the cost prompt already covers the extra calls.
-		CompareResponsesPaths: mode == probe.ModeFull,
-	}
+		// Active probes cost tokens against a paid endpoint. Local backends are
+		// free, so they run without asking.
+		if mode == probe.ModeFull && !probe.IsLocalTarget(ctx, base) {
+			p.printf("\n%s is not a local address. A full probe sends a few dozen\n", base)
+			p.printf("very small requests (1-16 output tokens each) per model, which costs money\n")
+			p.printf("(one probe asks for an over-large output budget to learn the model's\n")
+			p.printf("ceiling; a backend that clamps rather than refuses generates until the\n")
+			p.printf("probe hangs up, so that one costs a little more than the others)\n")
+			p.printf("on a metered backend.\n")
+			if !p.confirm("Run the full probe?", true) {
+				mode = probe.ModePassive
+				plan.ProbeMode = string(mode)
+				p.printf("  falling back to passive metadata only\n")
+			}
+		}
 
-	p.printf("\nInterrogating %s ...\n", base)
-	rep, err := interrogateFunc(ctx,
-		probe.Target{BaseURL: base, APIKey: apiKey, AllowUpstreamRetention: priorAllowsUpstreamRetention(prior)},
-		opts, slog.New(slog.DiscardHandler))
-	if err != nil {
-		return nil, err
-	}
-	if f.tee != "" {
-		// Before the gate, which drops a model whose id names no repo, as a
-		// Tinfoil router's ids do.
-		plan.teeUpstream = lookUpTEEUpstream(ctx, p, rep, base, splitCSV(f.models),
-			tinfoilMapFetcher, tinfoilEnclaveFetcher)
+		cacheDir := ""
+		if home, err := os.UserCacheDir(); err == nil {
+			cacheDir = filepath.Join(home, "zs-node")
+		}
+		opts := probe.Options{
+			Mode:       mode,
+			Models:     splitCSV(f.models),
+			Offline:    f.offline,
+			CacheDir:   cacheDir,
+			CatalogURL: probe.DefaultCatalogURL,
+			Tracer:     tracer,
+			// The wizard WRITES translate_responses_to_chat, so it needs the
+			// evidence doctor uses to check it. Deciding it from the endpoint
+			// matrix alone was guessing from a trivial no-tools POST: that misses
+			// both a backend whose /responses collapses on the first tool round,
+			// and one whose emulation path a strict upstream rejects. Full mode
+			// only — the cost prompt already covers the extra calls.
+			CompareResponsesPaths: mode == probe.ModeFull,
+		}
+
+		p.printf("\nInterrogating %s ...\n", base)
+		rep, err = interrogateFunc(ctx,
+			probe.Target{BaseURL: base, APIKey: apiKey, AllowUpstreamRetention: priorAllowsUpstreamRetention(prior)},
+			opts, slog.New(slog.DiscardHandler))
+		if err != nil {
+			return nil, err
+		}
+		if f.tee != "" {
+			// Before the gate, which drops a model whose id names no repo, as a
+			// Tinfoil router's ids do.
+			plan.teeUpstream = lookUpTEEUpstream(ctx, p, rep, base, splitCSV(f.models),
+				tinfoilMapFetcher, tinfoilEnclaveFetcher)
+		}
 	}
 	probe.ResolveIdentity(ctx, rep, existingSources(prior), f.offline, nil)
 

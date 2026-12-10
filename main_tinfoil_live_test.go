@@ -14,8 +14,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +49,10 @@ var liveTinfoilRepos = map[string]string{
 }
 
 func liveTinfoilConfig(t *testing.T, models []string, repos []string) *config.Config {
+	return liveTinfoilConfigFor(t, "https://inference.tinfoil.sh/v1", config.TEEUpstreamProtocolTinfoilV3, models, repos)
+}
+
+func liveTinfoilConfigFor(t *testing.T, base, protocol string, models []string, repos []string) *config.Config {
 	t.Helper()
 	key := os.Getenv("TINFOIL_API_KEY")
 	if key == "" {
@@ -54,12 +60,12 @@ func liveTinfoilConfig(t *testing.T, models []string, repos []string) *config.Co
 	}
 	cfg := &config.Config{}
 	cfg.LLM.Provider = "openai_passthrough"
-	cfg.LLM.OpenAI.BaseURL = "https://inference.tinfoil.sh/v1"
+	cfg.LLM.OpenAI.BaseURL = base
 	cfg.LLM.OpenAI.APIKey = key
 	cfg.TEE.Mode = config.TEEModeDstackTDX
 	cfg.TEE.Dataflow = config.TEEDataflowAttestedPassthrough
 	cfg.TEE.UpstreamAttestation = config.TEEUpstreamAttestationConfig{
-		Protocol:          config.TEEUpstreamProtocolTinfoilV3,
+		Protocol:          protocol,
 		RequireModelRepos: repos,
 	}
 	cfg.Zs.Models = map[string]config.ModelConfig{}
@@ -168,51 +174,229 @@ func TestLive_Tinfoil_BootAppraisalAndInference(t *testing.T) {
 		}
 	})
 
-	// The node's per-payer cache secret, end to end: the same payer's repeat
-	// hits within the hour, another payer's identical request does not.
-	t.Run("per_payer_cache", func(t *testing.T) {
-		cm := os.Getenv("ZS_TF_CACHE_MODEL")
-		if cm == "" {
-			cm = "deepseek-v4-1-flash"
+	t.Run("per_payer_cache", func(t *testing.T) { checkPerPayerCache(t, p) })
+}
+
+// checkPerPayerCache runs the node's per-payer cache secret end to end: the
+// same payer's repeat hits within the hour, another payer's identical request
+// does not, and neither does a request with no payer.
+func checkPerPayerCache(t *testing.T, p llm.Provider) {
+	ctx := t.Context()
+	cm := os.Getenv("ZS_TF_CACHE_MODEL")
+	if cm == "" {
+		cm = "deepseek-v4-1-flash"
+	}
+	lead := make([]byte, 16)
+	_, _ = rand.Read(lead)
+	prompt := hex.EncodeToString(lead) + "\n" +
+		strings.Repeat("The quick brown fox jumps over the lazy dog. ", 400) + "\nReply with: ok"
+	body, _ := json.Marshal(map[string]any{
+		"model": cm, "max_tokens": 8,
+		"messages": []map[string]string{{"role": "user", "content": prompt}},
+	})
+	cached := func(ctx context.Context) uint64 {
+		raw, err := p.ChatCompletion(ctx, body)
+		if err != nil {
+			t.Fatal(err)
 		}
-		lead := make([]byte, 16)
-		_, _ = rand.Read(lead)
-		prompt := hex.EncodeToString(lead) + "\n" +
-			strings.Repeat("The quick brown fox jumps over the lazy dog. ", 400) + "\nReply with: ok"
-		body, _ := json.Marshal(map[string]any{
-			"model": cm, "max_tokens": 8,
-			"messages": []map[string]string{{"role": "user", "content": prompt}},
-		})
-		cached := func(ctx context.Context) uint64 {
-			raw, err := p.ChatCompletion(ctx, body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var r struct {
-				Usage struct {
-					PromptTokensDetails struct {
-						CachedTokens uint64 `json:"cached_tokens"`
-					} `json:"prompt_tokens_details"`
-				} `json:"usage"`
-			}
-			_ = json.Unmarshal(raw, &r)
-			return r.Usage.PromptTokensDetails.CachedTokens
+		var r struct {
+			Usage struct {
+				PromptTokensDetails struct {
+					CachedTokens uint64 `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
+			} `json:"usage"`
 		}
-		first := cached(alice)
-		repeat := cached(alice)
-		bob := cached(llm.WithPayerScope(ctx, "BOB"))
-		none := cached(ctx)
-		t.Logf("ALICE first %d, ALICE repeat %d, BOB %d, no payer %d", first, repeat, bob, none)
-		if repeat == 0 {
-			t.Error("the same payer's repeat missed the cache")
+		_ = json.Unmarshal(raw, &r)
+		return r.Usage.PromptTokensDetails.CachedTokens
+	}
+	alice := llm.WithPayerScope(ctx, "ALICE")
+	first := cached(alice)
+	repeat := cached(alice)
+	bob := cached(llm.WithPayerScope(ctx, "BOB"))
+	none := cached(ctx)
+	t.Logf("ALICE first %d, ALICE repeat %d, BOB %d, no payer %d", first, repeat, bob, none)
+	if repeat == 0 {
+		t.Error("the same payer's repeat missed the cache")
+	}
+	if bob != 0 {
+		t.Errorf("another payer hit ALICE's cache: %d tokens", bob)
+	}
+	if none != 0 {
+		t.Errorf("a request with no payer hit the cache: %d tokens", none)
+	}
+}
+
+// liveGatewayModels are the gateway's chat models with a TDX replica, and
+// their config-registry projects. inkling-2-small runs on Turin alone, which
+// the node does not appraise yet, so a node declaring it would not boot.
+var liveGatewayModels = map[string]string{
+	"deepseek-v4-1-flash": "tinfoil-inference/deepseek-v4-1-flash",
+	"glm-5-3":             "tinfoil-inference/glm-5-3",
+	"gpt-oss-120b":        "tinfoil-inference/gpt-oss-120b",
+	"kimi-k3-1-pro":       "tinfoil-inference/kimi-k3-1-pro",
+	"gemma4-31b":          "tinfoil-inference/gemma4-31b",
+	"llama3-3-70b":        "tinfoil-inference/llama3-3-70b",
+}
+
+const liveGatewayBase = "https://inference-gateway.tinfoil.sh/v1"
+
+// The gateway mode end to end: the node appraises every listed replica of
+// each declared model itself, seals each request to one it admitted, and
+// reads the plaintext's own end, so a stream must reach its terminator.
+//
+//	TINFOIL_API_KEY=… go test -tags tinfoillive -run TestLive_TinfoilGateway -v .
+func TestLive_TinfoilGateway_BootAppraisalAndInference(t *testing.T) {
+	models := make([]string, 0, len(liveGatewayModels))
+	var projects []string
+	for m, r := range liveGatewayModels {
+		models = append(models, m)
+		if !slices.Contains(projects, r) {
+			projects = append(projects, r)
 		}
-		if bob != 0 {
-			t.Errorf("another payer hit ALICE's cache: %d tokens", bob)
+	}
+	cfg := liveTinfoilConfigFor(t, liveGatewayBase, config.TEEUpstreamProtocolTinfoilGatewayV1, models, projects)
+	ctx := t.Context()
+
+	ua, err := setUpUpstreamAttestation(ctx, cfg, liveLogger(t))
+	if err != nil {
+		t.Fatalf("boot appraisal refused the gateway's enclaves: %v", err)
+	}
+	perModel := map[string]int{}
+	for _, e := range ua.Verdict.Enclaves {
+		perModel[e.Model]++
+	}
+	t.Logf("admitted %d enclaves %v, keyset %s, not_after %s", len(ua.Verdict.Enclaves), perModel,
+		ua.Verdict.KeysetDigest, ua.Verdict.NotAfter.Format(time.RFC3339))
+	for _, m := range models {
+		if perModel[m] == 0 {
+			t.Errorf("%s: no enclave admitted", m)
 		}
-		if none != 0 {
-			t.Errorf("a request with no payer hit the cache: %d tokens", none)
+	}
+	if ev := ua.Evidence(cfg.LLM.OpenAI.BaseURL); ev == nil ||
+		ev.ReportURL != "https://inference-gateway.tinfoil.sh/.well-known/tinfoil-attestation" {
+		t.Fatalf("evidence %+v", ev)
+	}
+	if err := ua.Lease.Refresh(ctx); err != nil {
+		t.Fatalf("refresh refused the enclaves boot admitted: %v", err)
+	}
+	if err := ua.Attestor.RequireLive(); err != nil {
+		t.Fatalf("lease not live after refresh: %v", err)
+	}
+
+	p, _, _, err := buildProvider(cfg, liveLogger(t), ua)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc, err := p.DiscoveredModels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range models {
+		if _, ok := disc[m]; !ok {
+			t.Errorf("%s: not in discovery, which is the admitted set", m)
+		}
+	}
+
+	model := os.Getenv("ZS_TF_MODEL")
+	if model == "" {
+		model = "gpt-oss-120b"
+	}
+	alice := llm.WithPayerScope(ctx, "ALICE")
+	ping := `"messages":[{"role":"user","content":"Reply with the single word: ping"}]`
+
+	t.Run("chat", func(t *testing.T) {
+		raw, err := p.ChatCompletion(alice, []byte(`{"model":"`+model+`","max_tokens":64,`+ping+`}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(raw, []byte(`"usage":{`)) {
+			t.Error("no usage")
 		}
 	})
+
+	t.Run("stream", func(t *testing.T) {
+		var usage, done bool
+		err := p.ChatCompletionStream(alice, []byte(`{"model":"`+model+`","max_tokens":64,"stream":true,`+
+			`"stream_options":{"include_usage":true},`+ping+`}`),
+			func(frame []byte) error {
+				usage = usage || bytes.Contains(frame, []byte(`"usage":{`))
+				done = done || bytes.Equal(bytes.TrimSpace(frame), []byte("[DONE]"))
+				return nil
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !usage || !done {
+			t.Fatalf("usage frame %v, [DONE] %v", usage, done)
+		}
+	})
+
+	// The transport ends a Responses stream at [DONE] or its terminal event,
+	// and fails any other end as a cut response. The enclaves send no [DONE].
+	t.Run("responses_stream", func(t *testing.T) {
+		var frames int
+		err := p.ResponseStream(alice, []byte(`{"model":"`+model+`","max_output_tokens":64,"stream":true,`+
+			`"input":"Reply with the single word: ping"}`),
+			func([]byte) error { frames++; return nil })
+		t.Logf("%d frames", frames)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("usage_probe", func(t *testing.T) {
+		if err := llm.UsageProbeGate(ctx, p, model, false, liveLogger(t)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// The boot check's verdict per model, measured. On 2026-12-10
+	// llama3-3-70b's enclave answered 404 though Tinfoil's model list and its
+	// registry config both name the route, so nothing short of asking it says.
+	t.Run("responses_routes", func(t *testing.T) {
+		for _, m := range models {
+			err := llm.VerifyResponsesRoutes(ctx, p, []string{m}, liveLogger(t))
+			t.Logf("%s: %v", m, err)
+		}
+	})
+
+	// The gateway routes a conversation to whichever of a model's replicas
+	// it likes, and answers a request sealed for another with a 412 naming
+	// its choice; every declared model must still be served. On 2026-12-10 it
+	// sent every gemma4-31b conversation to one replica outside the 8 the
+	// node had admitted.
+	t.Run("every_model_serves_conversations", func(t *testing.T) {
+		for _, m := range models {
+			t.Run(m, func(t *testing.T) {
+				for i := range 6 {
+					lead := make([]byte, 8)
+					_, _ = rand.Read(lead)
+					body := `{"model":"` + m + `","max_tokens":8,"messages":[{"role":"user","content":"` +
+						hex.EncodeToString(lead) + ` reply with: ok"}]}`
+					if _, err := p.ChatCompletion(llm.WithPayerScope(ctx, fmt.Sprintf("P%d", i)), []byte(body)); err != nil {
+						t.Fatalf("conversation %d: %v", i, err)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("per_payer_cache", func(t *testing.T) { checkPerPayerCache(t, p) })
+}
+
+// An enclave running a project outside require_model_repos must stop the
+// boot, naming the model.
+func TestLive_TinfoilGateway_RefusesAnUnlistedProject(t *testing.T) {
+	cfg := liveTinfoilConfigFor(t, liveGatewayBase, config.TEEUpstreamProtocolTinfoilGatewayV1,
+		[]string{"gpt-oss-120b", "llama3-3-70b"}, []string{"tinfoil-inference/gpt-oss-120b"})
+	ua, err := setUpUpstreamAttestation(t.Context(), cfg, liveLogger(t))
+	if err == nil {
+		t.Fatalf("boot admitted llama3-3-70b with its project unlisted: %+v", ua.Verdict)
+	}
+	t.Logf("refused: %v", err)
+	if !strings.Contains(err.Error(), "llama3-3-70b") {
+		t.Errorf("the refusal does not name the model: %v", err)
+	}
 }
 
 // The map gate on live data: a declared model routed to a repository outside

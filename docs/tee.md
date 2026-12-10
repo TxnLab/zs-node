@@ -1635,10 +1635,11 @@ your bundle:
 
 | Field | What it is for |
 |---|---|
-| `protocol` | `aci/1` or `tinfoil/v3` |
-| `base_url` | the gateway or router this node appraised |
-| `report_url` | where a payer re-fetches the report **with their own nonce** — stronger than us carrying ours, since a nonce we chose proves nothing to them. For Tinfoil it is `https://<host>/.well-known/tinfoil-attestation`, which needs no API key |
-| `keyset_digest` | what the upstream's `report_data` commits to; it is what ties the report a payer fetches to the keys this node leased. Under `tinfoil/v3` it is the sha256 of the document's `crypto_material` |
+| `protocol` | `aci/1`, `tinfoil/v3` or `tinfoil-gateway/v1` |
+| `base_url` | the gateway or router this node forwards to |
+| `report_url` | where a payer re-fetches the report **with their own nonce** — stronger than us carrying ours, since a nonce we chose proves nothing to them. For Tinfoil it is `https://<host>/.well-known/tinfoil-attestation`, which needs no API key; under `tinfoil-gateway/v1` the payer adds `enclave=<host>` to fetch one model enclave's document |
+| `keyset_digest` | what the upstream's `report_data` commits to; it is what ties the report a payer fetches to the keys this node leased. Under `tinfoil/v3` it is the sha256 of the document's `crypto_material`; under `tinfoil-gateway/v1` it is a digest over `enclaves` |
+| `enclaves` | `tinfoil-gateway/v1` only: every model enclave the node admitted, as `{model, host, keyset_digest}` |
 | `verified_at` / `lease_expires_at` | when the appraisal was taken, and the keyset's own `not_after` that bounds it |
 | `carve_outs` | **the honesty field** — every exception this node accepted, e.g. `root_backdoor_env:DSTACK_AUTHORIZED_KEYS` |
 
@@ -1888,6 +1889,151 @@ the node restarts or the router reaches a release at least as new.
 
 **Before you serve payers through Tinfoil, check your Tinfoil agreement.** Their
 terms restrict reselling access to the Services without a written agreement.
+
+#### Tinfoil's gateway as the upstream
+
+`protocol: tinfoil-gateway/v1` points the node at Tinfoil's inference gateway,
+`llm.openai.base_url: https://inference-gateway.tinfoil.sh/v1`, with the same
+Tinfoil API key. Under `tinfoil/v3` the node checks the router, and the router
+checks the model enclaves under Tinfoil's policy. Here the node checks each
+model enclave itself, and seals every prompt so only an enclave it checked can
+read it. The gateway relays ciphertext. `require_model_repos` names the
+config-registry projects (`tinfoil-inference/<name>`) your models' enclaves
+must run.
+
+What the node checks at boot and at every `refresh_interval`:
+
+- **The catalog.** The gateway's `/catalog` lists each model's project and the
+  hosts of its enclaves. The node reads it as a list of hosts to ask and
+  nothing more: each enclave's own document says what it runs. A model the
+  catalog serves from a project outside `require_model_repos` is refused.
+- **Every enclave the catalog lists, up to 64 per model.** The gateway serves
+  a request only at the enclave it picks, so the node checks all of them, not
+  a sample. The gateway relays the enclave's
+  attestation for a fresh nonce of the node's. The node checks:
+  - the hardware: an Intel TDX quote, chained to Intel through Intel's PCS at
+    an up-to-date TCB, not a debug guest, with RTMR0–3 zero and no owner
+    fields;
+  - the enclave's config: endorsed by Tinfoil's config registry under the
+    registry key this release pins, logged in Rekor, timestamped, and approved
+    within the last seven days. Its hash must equal the quote's MRCONFIGID,
+    and its project must be in `require_model_repos`;
+  - the runtime image: the measurement must equal the one a Sigstore-signed
+    release of Tinfoil's `cvmimage` predicts, at the version the config names;
+  - the platform: Tinfoil's signed platform endorsement for that machine;
+  - each container the config runs: its image digest must carry a signed
+    build provenance from the repository and commit the config names;
+  - the key it publishes for sealing prompts (HPKE), which the quote commits
+    to. An enclave publishing none is refused.
+- **AMD enclaves are refused.** Every AMD (SEV-SNP) enclave Tinfoil runs today
+  is Turin, which this release does not yet appraise, so a model's prompts go
+  only to its Intel enclaves. A model served only on Turin, such as
+  `inkling-2-small`, cannot be declared: boot refuses it.
+
+Boot needs at least one admitted enclave for every model you declare, and
+refuses otherwise, naming the model. After boot a model whose enclaves all
+fail drops out on its own: it leaves `/v1/models` and `/v1/zs/details` and its
+reserves are refused, with a WARN naming it, while the other models keep
+serving. The node stops serving altogether only when no enclave of any model
+is left. An enclave the catalog still lists but the gateway cannot reach is
+kept for up to eight refresh intervals from its last good check, two hours at
+the default 15m; one the catalog drops is dropped at the next refresh.
+
+Per request, the node picks one admitted enclave of the model, seals the body
+to its key, and reads the reply only once it decrypts:
+
+- A reply that ends early fails the request, because the encryption cannot
+  tell a reply cut between two chunks from a whole one. A chat stream must end
+  with `[DONE]`; a Responses stream with `[DONE]` or its final event
+  (`response.completed`, `response.incomplete`, `response.failed` or `error`),
+  which is how vLLM ends one; anything else must be complete JSON. The payer
+  is charged nothing for it.
+- A reply the node cannot trust (cut short or failing to decrypt) is not
+  retried: a retry would run the inference again at your cost, and the
+  failure may be tampering.
+- The gateway's own errors keep their status and `Retry-After`, and lose
+  their body. A 429, 502, 503 or 504 is then retried as for any upstream.
+- When the gateway asks for the request to be sealed for another enclave
+  (412), which it does whenever the node's choice is not its own, the node
+  follows only to an enclave it admitted for the model, at most three times.
+  It never seals for an enclave it did not check, so a request the gateway
+  routes to an AMD enclave fails, at zero cost. The gateway tends to route all
+  of a model's requests to one enclave, so for such a model every request
+  fails, and boot does not notice: send each declared model a real request
+  after deploying.
+- When an enclave's key no longer matches its document (it was redeployed
+  since the last check), the node retries once on another enclave it admitted.
+  The gateway usually turns that retry back to the redeployed enclave, so the
+  model's requests fail until the next `refresh_interval` checks it again.
+
+`/v1/models` and the reservable set are the models with an admitted enclave,
+so a declared model that has none is withdrawn rather than offered and refused
+on every request. The node advertises `upstream_attested` on each model, and
+the bundle's `upstream_attestation` lists every enclave it admitted
+(`enclaves`), each of which a payer can re-check with their own nonce.
+
+**What the gateway sees.** Each request carries, in the clear, the model, the
+enclave chosen, and a cache prefix. The prefix is an HMAC of the
+conversation's opening (its instructions, or its first message or input)
+under a key derived from the same per-payer, per-hour secret as the router's
+cache salt above. So at most Tinfoil can group one payer's requests within an
+hour, and not across hours or restarts, as through the router; what it links
+directly is the turns of one conversation. The gateway routes on that prefix,
+so a conversation's turns go to the same enclave within the hour and share
+its cache. The gateway sees the size and timing of each request, and never
+the prompt or the reply.
+
+**The quick path** is the router's with the gateway's base URL:
+
+```bash
+export NODE_LLM_OPENAI_API_KEY=<your Tinfoil key>
+zs-node init --tee dstack-tdx --base-url https://inference-gateway.tinfoil.sh/v1 \
+  --models gpt-oss-120b --operator-id <id> --node-id <next id> --no-chain --config config.yaml
+zs-node doctor --config config.yaml --no-chain
+zs-node tee compose --config config.yaml
+```
+
+The gateway refuses any request not sealed to an enclave, so `init` sends it
+no inference and does not probe the models. It reads the gateway's catalog
+and, for each model, which platform its enclaves run on (the attestation
+documents need no key):
+- it offers the catalog's chat models, by Tinfoil's public model list at
+  `inference.tinfoil.sh/v1/models`. Without that list, name the models with
+  `--models`;
+- it leaves out a model with no Intel enclave, which boot would refuse, and
+  refuses one named in `--models`;
+- it takes each model's context window and image input from the catalog, and
+  its source from its enclave config, as for the router;
+- it writes `protocol: tinfoil-gateway/v1` and each model's project in
+  `require_model_repos`, and adds `/v1` to a base URL given without a path.
+
+It refuses a gateway without `--tee`, because the node uses the gateway only to
+reach enclaves it appraises. A re-run with `--from` and no `--tee` keeps the
+`tee:` block as written, so it offers only the models whose projects that
+block lists; pass `--tee` to write the block again.
+
+Before `tee compose`, check what `init` could not learn without a probe:
+- the rates: it finds no list prices for the gateway, so set them from
+  [tinfoil.sh/pricing](https://tinfoil.sh/pricing) plus your margin;
+- the output ceilings it proposes;
+- reasoning: it marks no model as a reasoning model. For one that is (such as
+  `gpt-oss-120b`, the DeepSeek and Kimi models), add
+  `context.reasoning.supported: true` under that model so tool rounds replay
+  its reasoning;
+- `/v1/responses`: it reads which models serve it from Tinfoil's model list,
+  which can be wrong (on 2026-12-10 it listed the route for `llama3-3-70b`,
+  whose enclave answers 404). Boot asks each model's enclave and refuses a
+  model without the route, naming it; then set
+  `llm.openai.translate_responses_to_chat: true` or drop the model.
+
+`zs-node doctor` runs the same appraisal in its Upstream attestation section.
+Its backend section sends no request through the gateway, since it cannot seal
+one, and says so; the boot's usage and Responses-route checks run sealed, at
+startup.
+
+**Payers need ZeroSignal SDK 0.27.0 or later** (zs-proxy 0.41.0 or later) to read
+`tinfoil-gateway/v1` as `upstream_attested`. An older payer does not recognize
+the protocol and reads the node as unattested.
 
 #### GPU (rung 3) is not this
 
