@@ -108,7 +108,7 @@ func verifyChain(ctx context.Context, quote []byte) error {
 	// gate.
 	opts.Getter = g
 
-	if err := tdxverify.RawTdxQuote(quote, opts); err != nil {
+	if err := rawTdxQuote(quote, opts); err != nil {
 		// ASK THE GETTER RATHER THAN READ THE ERROR. The library
 		// flattens "could not fetch" and "does not verify" into one
 		// string, and they mean opposite things about the upstream.
@@ -121,6 +121,18 @@ func verifyChain(ctx context.Context, quote []byte) error {
 	}
 
 	return chainVerdict(g.count(), g.err())
+}
+
+// rawTdxQuote is tdxverify.RawTdxQuote with a panic turned into a refusal:
+// the library panics on some short or inconsistent quotes, and a Tinfoil
+// document arrives over an unpinned fetch.
+func rawTdxQuote(quote []byte, opts *tdxverify.Options) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("malformed quote: %v", r)
+		}
+	}()
+	return tdxverify.RawTdxQuote(quote, opts)
 }
 
 // chainVerdict is the two boundary assertions on the library's SUCCESS path.

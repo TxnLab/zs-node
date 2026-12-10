@@ -1,0 +1,100 @@
+/*
+ * Copyright (c) 2026. TxnLab Inc.
+ * All Rights reserved.
+ */
+
+package upstreamattest
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+// Replica documents relayed by Tinfoil's inference gateway on 2026-12-10,
+// fetched with the nonce each file records.
+const (
+	replicaTDXGLM    = "testdata/tinfoil_replica_tdx_glm-5-3_2026-12-10.json"
+	replicaTDXGPTOSS = "testdata/tinfoil_replica_tdx_gpt-oss-120b_2026-12-10.json"
+	replicaSNPTurin  = "testdata/tinfoil_replica_snp_turin_glm-5-3_2026-12-10.json"
+)
+
+// registryFixtureNow is when the replica fixtures were captured. Their
+// approvals are at most a week old then.
+var registryFixtureNow = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+func collateralRaw(t *testing.T, doc *TinfoilDocument, id string) json.RawMessage {
+	t.Helper()
+	for _, c := range doc.Collateral {
+		if c.ID == id {
+			return c.Data
+		}
+	}
+	t.Fatalf("fixture has no %q collateral", id)
+	return nil
+}
+
+func TestVerifyRegistryConfig(t *testing.T) {
+	doc := loadTinfoilDoc(t, replicaTDXGLM)
+	rc, err := verifyRegistryConfig(publicRegistryTrust, collateralRaw(t, doc, "tinfoil-config"), registryFixtureNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc.Project != "tinfoil-inference/glm-5-3" || rc.Revision != "v0.0.15" {
+		t.Fatalf("identity = %s @ %s", rc.Project, rc.Revision)
+	}
+	if rc.Runtime.Tag != "v0.15.5+gpu" {
+		t.Fatalf("runtime = %+v", rc.Runtime)
+	}
+	t.Logf("signed %s approved %s", rc.SignedAt, rc.ApprovedAt)
+}
+
+func TestVerifyArtifactFreshness(t *testing.T) {
+	doc := loadTinfoilDoc(t, replicaTDXGLM)
+	rc, err := verifyRegistryConfig(publicRegistryTrust, collateralRaw(t, doc, "tinfoil-config"), registryFixtureNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := verifyArtifactFreshness(publicRegistryTrust, collateralRaw(t, doc, "runtime-freshness"), registryArtifact{
+		Kind: "runtime", Repo: tinfoilRuntimeRepo, Tag: rc.Runtime.canonicalTag(),
+		Name: "tinfoil-inference-" + rc.Runtime.Tag + "-manifest.json", Digest: rc.Runtime.Digest,
+	}, registryFixtureNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("runtime approved %s", at)
+}
+
+func replicaPolicy(projects ...string) TinfoilPolicy {
+	return TinfoilPolicy{ModelRepos: projects, VerifyTDX: passTDX, VerifySNP: passSNP}
+}
+
+func TestAppraiseTinfoilReplica_TDX(t *testing.T) {
+	// Expected values read off the documents by tinfoil-go v0.18.1, not by
+	// this code: the config digest it binds into MRCONFIGID, the machine
+	// class it selects, and the TLS key it attests.
+	const mrtd = "68c097db7f1a2f33cd5e0d366368b193012a337def96462548665caf7dbb95f254dc7c1710c3a3b4b78b153f2b296e0e"
+	for _, tc := range []struct{ path, project, revision, configDigest, class, spki string }{
+		{replicaTDXGLM, "tinfoil-inference/glm-5-3", "v0.0.15",
+			"3e0beabb5540487d1efd6cd804ecbc91943df9d1d1e3e03a0104285fabf04495", "tdx-b300-prod",
+			"3128660a39762b8415ffa3a6bca1cf86fb64c53fc22fe97fe94a0958e40356dc"},
+		{replicaTDXGPTOSS, "tinfoil-inference/gpt-oss-120b", "v0.0.33",
+			"cb4904df534a10627f56fd5a3e486ff397ee43b21ae82bd31bb9ee37ed875ce6", "tdx-h200-prod",
+			"38947564f607497e32cc6819cd15fe83cc5cbe01e4f543a513ca60c96d88f820"},
+	} {
+		t.Run(tc.project, func(t *testing.T) {
+			doc := loadTinfoilDoc(t, tc.path)
+			v, err := AppraiseTinfoilReplica(t.Context(), doc, doc.Challenge.Nonce, tc.project, replicaPolicy(tc.project), registryFixtureNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.RepoCommit != tc.project+"@"+tc.revision || v.ImageDigest != tc.configDigest || v.SPKI != tc.spki ||
+				v.Measurements["mrconfigid"] != tc.configDigest || v.Measurements["mrtd"] != mrtd || v.Measurements["machine_class"] != tc.class {
+				t.Fatalf("verdict = %+v", v)
+			}
+			if want := registryFixtureNow.Add(tinfoilVerdictLifetime); !v.NotAfter.Equal(want) {
+				t.Fatalf("NotAfter = %s, want %s", v.NotAfter, want)
+			}
+		})
+	}
+}

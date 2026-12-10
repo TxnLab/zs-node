@@ -99,9 +99,6 @@ func TestLive_Tinfoil_BootAppraisalAndInference(t *testing.T) {
 	if err := ua.Attestor.RequireLive(); err != nil {
 		t.Fatalf("lease not live after boot: %v", err)
 	}
-	if len(v.LegacyModelRepos) > 0 {
-		t.Errorf("projects admitted on the legacy label: %q", v.LegacyModelRepos)
-	}
 	if ev := ua.Evidence(cfg.LLM.OpenAI.BaseURL); ev == nil || ev.ReportURL != "https://inference.tinfoil.sh/.well-known/tinfoil-attestation" {
 		t.Fatalf("evidence %+v", ev)
 	}

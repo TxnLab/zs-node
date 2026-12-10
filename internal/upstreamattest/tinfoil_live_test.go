@@ -36,6 +36,7 @@ func TestLive_TinfoilEnclaves(t *testing.T) {
 	var m struct {
 		Models map[string]struct {
 			Repo     string              `json:"repo"`
+			Project  string              `json:"project"`
 			Enclaves map[string]struct{} `json:"enclaves"`
 		} `json:"models"`
 	}
@@ -54,11 +55,21 @@ func TestLive_TinfoilEnclaves(t *testing.T) {
 		t.Fatal("router map lists no models")
 	}
 
+	// A registry-backed replica's document is endorsed by Tinfoil's config
+	// registry, which AppraiseTinfoil does not read, so only the replicas
+	// still released from a GitHub repository are appraised; the rest are
+	// counted.
 	type replica struct{ model, repo, host string }
 	var all []replica
+	tally := map[string]int{}
 	for _, name := range slices.Sorted(maps.Keys(m.Models)) {
-		for _, host := range slices.Sorted(maps.Keys(m.Models[name].Enclaves)) {
-			all = append(all, replica{name, m.Models[name].Repo, host})
+		e := m.Models[name]
+		if e.Project != "" {
+			tally["registry-backed, not appraised"] += len(e.Enclaves)
+			continue
+		}
+		for _, host := range slices.Sorted(maps.Keys(e.Enclaves)) {
+			all = append(all, replica{name, e.Repo, host})
 		}
 	}
 
@@ -80,7 +91,6 @@ func TestLive_TinfoilEnclaves(t *testing.T) {
 	wg.Wait()
 
 	verifySNP, verifyTDX := NewSNPVerifier(), NewChainVerifier()
-	tally := map[string]int{}
 	for i, r := range all {
 		if !up[i] {
 			tally["unreachable"]++

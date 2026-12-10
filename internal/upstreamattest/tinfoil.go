@@ -106,22 +106,37 @@ type TinfoilDocument struct {
 	} `json:"cpu_evidence"`
 	CryptoMaterial string `json:"crypto_material"`
 	DeviceEvidence string `json:"device_evidence"`
-	Collateral     []struct {
+	// CollateralFormat is set by an enclave whose collateral is the config
+	// registry's (tinfoil_registry.go); a GitHub-released enclave, the
+	// router among them, leaves it out.
+	CollateralFormat string `json:"collateral_format,omitempty"`
+	Collateral       []struct {
 		ID   string          `json:"id"`
 		Data json.RawMessage `json:"data"`
 	} `json:"collateral"`
 }
 
 func (d *TinfoilDocument) collateral(id string, out any) (bool, error) {
+	raw, ok := d.collateralRaw(id)
+	if !ok {
+		return false, nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return true, fmt.Errorf("upstreamattest: tinfoil collateral %q: %w", id, err)
+	}
+	return true, nil
+}
+
+// collateralRaw returns the entry with id. Two entries with one id would let
+// a check read one and the hardware bind the other, so the first is used and
+// bindTinfoilDocument refuses duplicates before any check runs.
+func (d *TinfoilDocument) collateralRaw(id string) (json.RawMessage, bool) {
 	for _, c := range d.Collateral {
 		if c.ID == id {
-			if err := json.Unmarshal(c.Data, out); err != nil {
-				return true, fmt.Errorf("upstreamattest: tinfoil collateral %q: %w", id, err)
-			}
-			return true, nil
+			return c.Data, true
 		}
 	}
-	return false, nil
+	return nil, false
 }
 
 // tinfoilRelease is a code or platform collateral entry: which release, and
@@ -164,13 +179,12 @@ type TinfoilRouterMap struct {
 
 // TinfoilRouterEntry is one model's entry in the router's map.
 //
-// Since 2026-12 most entries carry a config-registry Project
-// ("tinfoil-inference/<name>") and its Revision beside the old Repo. The
-// replicas' attestations are then endorsed by the registry, not by a release
-// of Repo: they fail verification pinned to Repo and pass pinned to Project,
-// and Tag is the runtime image's version, not a release of Repo. So Repo is a
-// leftover label on those entries, and Identity is what the router verifies
-// the model's enclaves against.
+// Since 2026-12 every model entry carries a config-registry Project
+// ("tinfoil-inference/<name>") and its Revision, with Repo empty (2026-12-10);
+// Tag is then the runtime image's version. The enclaves Tinfoil has not moved
+// to the registry (doc-upload, pii-filter, websearch) still carry only Repo.
+// Tinfoil calls Project the stable field for registry models. Identity is what
+// the router verifies the model's enclaves against.
 type TinfoilRouterEntry struct {
 	Repo     string `json:"repo"`
 	Tag      string `json:"tag"`
@@ -210,6 +224,9 @@ type TinfoilPolicy struct {
 
 	// sigstore overrides the pinned public-good trust, for tests only.
 	sigstore *sigstoreTrust
+
+	// registry overrides the pinned registry trust, for tests only.
+	registry *registryTrust
 }
 
 // SNPEndorsement is the VCEK and its chain as the document carries them.
@@ -232,43 +249,18 @@ func AppraiseTinfoil(ctx context.Context, doc *TinfoilDocument, nonceHex string,
 		trust = publicGoodSigstore
 	}
 
-	nonce, err := hex.DecodeString(nonceHex)
-	if err != nil || len(nonce) != 32 {
-		return nil, errors.New("upstreamattest: tinfoil nonce must be 32 bytes of hex")
-	}
-
-	// 1. V3, and our nonce. V2 binds no nonce, so a recording of one is
-	// indistinguishable from the enclave answering now.
-	if doc.Format != tinfoilFormatV3 {
-		return nil, fmt.Errorf("upstreamattest: tinfoil document format %q, want %q", doc.Format, tinfoilFormatV3)
-	}
-	if doc.Challenge.ReportDataAlgorithm != tinfoilReportDataV1 {
-		return nil, fmt.Errorf("upstreamattest: tinfoil report_data algorithm %q", doc.Challenge.ReportDataAlgorithm)
-	}
-
-	// 2. What the hardware must carry: SHA256(algorithm ‖ nonce ‖
-	// sha256(crypto_material) ‖ sha256(device_evidence)) ‖ 0³². Recomputed
-	// from the sections as served, so the sections are attested rather
-	// than merely present.
-	cm, err := base64.StdEncoding.DecodeString(doc.CryptoMaterial)
+	b, err := bindTinfoilDocument(doc, nonceHex)
 	if err != nil {
-		return nil, fmt.Errorf("upstreamattest: tinfoil crypto_material: %w", err)
+		return nil, err
 	}
-	de, err := base64.StdEncoding.DecodeString(doc.DeviceEvidence)
-	if err != nil {
-		return nil, fmt.Errorf("upstreamattest: tinfoil device_evidence: %w", err)
-	}
-	cmSum, deSum := sha256.Sum256(cm), sha256.Sum256(de)
-	h := sha256.New()
-	h.Write([]byte(tinfoilReportDataV1))
-	h.Write(nonce)
-	h.Write(cmSum[:])
-	h.Write(deSum[:])
-	want := append(h.Sum(nil), make([]byte, 32)...)
+	report, want, cm, cmSum := b.report, b.want, b.cm, b.cmSum
 
-	report, err := base64.StdEncoding.DecodeString(doc.CPUEvidence.ReportBase64)
-	if err != nil {
-		return nil, fmt.Errorf("upstreamattest: tinfoil cpu report: %w", err)
+	// The router's identity in the registry is not known until Tinfoil
+	// moves it there, and guessing one would admit whatever the registry
+	// endorses under that name. AppraiseTinfoilReplica takes the identity
+	// from its caller; the router's will be config when it exists.
+	if doc.CollateralFormat != "" {
+		return nil, fmt.Errorf("upstreamattest: tinfoil router publishes %q collateral, which this build cannot hold to a router identity yet", doc.CollateralFormat)
 	}
 
 	var code tinfoilRelease
@@ -350,20 +342,9 @@ func AppraiseTinfoil(ctx context.Context, doc *TinfoilDocument, nonceHex string,
 	}
 
 	// 5. The TLS key the channel will be pinned to.
-	var crypto tinfoilSection
-	if err := json.Unmarshal(cm, &crypto); err != nil {
-		return nil, fmt.Errorf("upstreamattest: tinfoil crypto_material: %w", err)
-	}
-	var spki string
-	for _, it := range crypto.Items {
-		if it.ID == "tls" {
-			if err := json.Unmarshal(it.Data, &spki); err != nil {
-				return nil, fmt.Errorf("upstreamattest: tinfoil tls item: %w", err)
-			}
-		}
-	}
-	if b, err := hex.DecodeString(spki); err != nil || len(b) != sha256.Size {
-		return nil, fmt.Errorf("upstreamattest: tinfoil document attests no TLS key fingerprint (%q)", spki)
+	spki, err := tinfoilTLSKey(cm)
+	if err != nil {
+		return nil, err
 	}
 
 	// 6. The vendor's signature and revocation data, LAST, because it is
@@ -376,13 +357,64 @@ func AppraiseTinfoil(ctx context.Context, doc *TinfoilDocument, nonceHex string,
 
 	return &Verdict{
 		KeysetDigest: "sha256:" + hex.EncodeToString(cmSum[:]),
-		SPKI:         strings.ToLower(spki),
+		SPKI:         spki,
 		NotAfter:     now.Add(tinfoilVerdictLifetime),
 		Measurements: measurements,
 		RepoCommit:   code.Repo + "@" + code.Tag,
 		ImageDigest:  code.Digest,
 		VerifiedAt:   now,
 	}, nil
+}
+
+// bindTinfoilDocument runs the checks every V3 document starts with, and
+// returns the report and the REPORT_DATA it must carry.
+func bindTinfoilDocument(doc *TinfoilDocument, nonceHex string) (*tinfoilBinding, error) {
+	nonce, err := hex.DecodeString(nonceHex)
+	if err != nil || len(nonce) != 32 {
+		return nil, errors.New("upstreamattest: tinfoil nonce must be 32 bytes of hex")
+	}
+
+	// 1. V3, and our nonce. V2 binds no nonce, so a recording of one is
+	// indistinguishable from the enclave answering now.
+	if doc.Format != tinfoilFormatV3 {
+		return nil, fmt.Errorf("upstreamattest: tinfoil document format %q, want %q", doc.Format, tinfoilFormatV3)
+	}
+	if doc.Challenge.ReportDataAlgorithm != tinfoilReportDataV1 {
+		return nil, fmt.Errorf("upstreamattest: tinfoil report_data algorithm %q", doc.Challenge.ReportDataAlgorithm)
+	}
+	seen := map[string]bool{}
+	for _, c := range doc.Collateral {
+		if seen[c.ID] {
+			return nil, fmt.Errorf("upstreamattest: tinfoil document carries collateral %q twice", c.ID)
+		}
+		seen[c.ID] = true
+	}
+
+	// 2. What the hardware must carry: SHA256(algorithm ‖ nonce ‖
+	// sha256(crypto_material) ‖ sha256(device_evidence)) ‖ 0³². Recomputed
+	// from the sections as served, so the sections are attested rather
+	// than merely present.
+	cm, err := base64.StdEncoding.DecodeString(doc.CryptoMaterial)
+	if err != nil {
+		return nil, fmt.Errorf("upstreamattest: tinfoil crypto_material: %w", err)
+	}
+	de, err := base64.StdEncoding.DecodeString(doc.DeviceEvidence)
+	if err != nil {
+		return nil, fmt.Errorf("upstreamattest: tinfoil device_evidence: %w", err)
+	}
+	cmSum, deSum := sha256.Sum256(cm), sha256.Sum256(de)
+	h := sha256.New()
+	h.Write([]byte(tinfoilReportDataV1))
+	h.Write(nonce)
+	h.Write(cmSum[:])
+	h.Write(deSum[:])
+	want := append(h.Sum(nil), make([]byte, 32)...)
+
+	report, err := base64.StdEncoding.DecodeString(doc.CPUEvidence.ReportBase64)
+	if err != nil {
+		return nil, fmt.Errorf("upstreamattest: tinfoil cpu report: %w", err)
+	}
+	return &tinfoilBinding{report: report, want: want, cm: cm, cmSum: cmSum}, nil
 }
 
 // checkTinfoilSNP is the offline half of the SEV-SNP check, and returns the
@@ -572,49 +604,57 @@ func checkTinfoilCacheSalt(cfg []byte) error {
 // names.
 const TinfoilRegistryOwner = "tinfoil-inference"
 
-// TinfoilLegacyAdmission is a model CheckTinfoilModels admitted on its
-// entry's old Repo label rather than on the Project the router verifies.
-type TinfoilLegacyAdmission struct {
-	Model, Repo, Project string
-}
-
-func (a TinfoilLegacyAdmission) String() string {
-	return fmt.Sprintf("%s: %s (verified as %s)", a.Model, a.Repo, a.Project)
-}
+// tinfoilPreRegistryRepoPrefix names the GitHub repositories Tinfoil released
+// its model enclaves from before the registry. The enclaves outside the
+// registry still carry such names, so only one the map no longer names marks
+// a config written before the move.
+const tinfoilPreRegistryRepoPrefix = "tinfoilsh/confidential-"
 
 // CheckTinfoilModels holds the router's map to the node's catalog: every
 // declared model must be one the router routes to an allowed enclave
-// identity. legacy lists the models admitted only because their entry's old
-// Repo label is allowed while its Project is not.
-//
-// That admission is a transition, not a rule: configs written before the
-// registry move list the Repo labels, and refusing them outright would revoke
-// every deployed Tinfoil node's lease the moment it upgraded. It IS weaker
-// than the check was before the move, when Repo was what the router verified:
-// the label constrains nothing the router checks, so by itself it would admit
-// whatever project the map names. Two things bound it. The project must be
-// in Tinfoil's registry (TinfoilRegistryOwner), and TinfoilGate holds each
-// legacy model to the project it was first admitted with. The caller warns on
-// every entry, so the operator replaces the label.
-func CheckTinfoilModels(m *TinfoilRouterMap, declared, allowed []string) (legacy []TinfoilLegacyAdmission, err error) {
+// identity. It names every model refused, so an operator fixes a config in
+// one pass, and the projects that replace a pre-registry name.
+func CheckTinfoilModels(m *TinfoilRouterMap, declared, allowed []string) error {
 	if len(allowed) == 0 {
-		return nil, errors.New("upstreamattest: no allowed model enclaves configured; " +
+		return errors.New("upstreamattest: no allowed model enclaves configured; " +
 			"the router's appraisal says which code reads the prompt first, not which model enclave reads it next")
 	}
+	named := map[string]bool{}
+	for _, e := range m.Models {
+		if e.Repo != "" {
+			named[e.Repo] = true
+		}
+	}
+	stale := slices.ContainsFunc(allowed, func(a string) bool {
+		return strings.HasPrefix(a, tinfoilPreRegistryRepoPrefix) && !named[a]
+	})
+	var refused, replace []string
 	for _, id := range declared {
 		e, ok := m.Models[id]
 		if !ok {
-			return nil, fmt.Errorf("upstreamattest: the router does not serve declared model %q", id)
+			return fmt.Errorf("upstreamattest: the router does not serve declared model %q", id)
 		}
-		switch {
-		case slices.Contains(allowed, e.Identity()):
-		case strings.HasPrefix(e.Project, TinfoilRegistryOwner+"/") && slices.Contains(allowed, e.Repo):
-			legacy = append(legacy, TinfoilLegacyAdmission{Model: id, Repo: e.Repo, Project: e.Project})
-		default:
-			return nil, fmt.Errorf("upstreamattest: the router routes %q to %q, which is not in require_model_repos", id, e.Identity())
+		if slices.Contains(allowed, e.Identity()) {
+			continue
+		}
+		refused = append(refused, fmt.Sprintf("%q to %q", id, e.Identity()))
+		if stale && e.Project != "" {
+			replace = append(replace, strconv.Quote(e.Identity()))
 		}
 	}
-	return legacy, nil
+	if len(refused) == 0 {
+		return nil
+	}
+	verb := "is"
+	if len(refused) > 1 {
+		verb = "are"
+	}
+	err := fmt.Errorf("upstreamattest: the router routes %s, which %s not in require_model_repos", strings.Join(refused, ", "), verb)
+	if len(replace) > 0 {
+		err = fmt.Errorf("%w; Tinfoil verifies its models against config-registry projects, so list %s in place of the old %s* repository names",
+			err, strings.Join(replace, ", "), tinfoilPreRegistryRepoPrefix)
+	}
+	return err
 }
 
 // TinfoilGate is one configured tinfoil/v3 upstream, and Run is the whole
@@ -634,35 +674,6 @@ type TinfoilGate struct {
 	// only: the release seen at boot is the floor, whatever it is.
 	mu     sync.Mutex
 	newest tinfoilReleaseVersion
-
-	// legacyProjects is, per model admitted on its old repo label, the
-	// project it was first admitted with. The label constrains nothing the
-	// router verifies, so without this the map could move the model to
-	// another registry project behind the same label and still pass. Like
-	// newest, it holds for this process only.
-	legacyProjects map[string]string
-}
-
-// bindLegacy refuses a legacy model whose project differs from the one it
-// was first admitted with, and otherwise records each project. It records
-// nothing when it refuses, so a refused run leaves the bindings as they were.
-func (g *TinfoilGate) bindLegacy(legacy []TinfoilLegacyAdmission) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, a := range legacy {
-		if was, ok := g.legacyProjects[a.Model]; ok && was != a.Project {
-			return fmt.Errorf("upstreamattest: the router now verifies %q as %q, but this node admitted it on the label %q as %q; "+
-				"the label does not name what the router verifies, so the change is refused until the node restarts. "+
-				"List the project in require_model_repos", a.Model, a.Project, a.Repo, was)
-		}
-	}
-	if g.legacyProjects == nil {
-		g.legacyProjects = map[string]string{}
-	}
-	for _, a := range legacy {
-		g.legacyProjects[a.Model] = a.Project
-	}
-	return nil
 }
 
 // tinfoilReleaseVersion is a router tag, vMAJOR.MINOR.PATCH.
@@ -761,9 +772,7 @@ func (g *TinfoilGate) Run(ctx context.Context, now time.Time) (*Verdict, error) 
 }
 
 // pinAndGateModels mirrors Gate.pinAndGateCatalog: pin first, read the map
-// through the pin, and roll the pin back if the map refuses. It records the
-// legacy admissions on v, here rather than in Run, because no offline test
-// can pass Run's live-key check and this is where the tests read it.
+// through the pin, and roll the pin back if the map refuses.
 func (g *TinfoilGate) pinAndGateModels(ctx context.Context, v *Verdict) error {
 	previous := g.Client.PinnedSPKI()
 	g.Client.PinSPKI(v.SPKI)
@@ -777,17 +786,9 @@ func (g *TinfoilGate) pinAndGateModels(ctx context.Context, v *Verdict) error {
 		rollback()
 		return err
 	}
-	legacy, err := CheckTinfoilModels(m, g.DeclaredModels, g.Policy.ModelRepos)
-	if err == nil {
-		err = g.bindLegacy(legacy)
-	}
-	if err != nil {
+	if err := CheckTinfoilModels(m, g.DeclaredModels, g.Policy.ModelRepos); err != nil {
 		rollback()
 		return err
-	}
-	v.LegacyModelRepos = nil
-	for _, a := range legacy {
-		v.LegacyModelRepos = append(v.LegacyModelRepos, a.String())
 	}
 	return nil
 }
