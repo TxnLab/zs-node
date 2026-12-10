@@ -7,6 +7,7 @@ package upstreamattest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
@@ -24,6 +25,8 @@ import (
 	tdxvalidate "github.com/google/go-tdx-guest/validate"
 
 	"github.com/TxnLab/zerosignal/go/attest"
+
+	"github.com/TxnLab/zs-node/internal/upstreamattest/ehbp"
 )
 
 // A Tinfoil enclave released through the config registry rather than as a
@@ -188,6 +191,10 @@ func appraiseRegistry(ctx context.Context, doc *TinfoilDocument, b *tinfoilBindi
 	if err != nil {
 		return nil, err
 	}
+	hpkeKey, err := tinfoilHPKEKey(b.cm)
+	if err != nil {
+		return nil, err
+	}
 
 	// 6. The vendor, last: the only network step (AppraiseTinfoil, step 6).
 	if err := vendorCheck(); err != nil {
@@ -203,6 +210,7 @@ func appraiseRegistry(ctx context.Context, doc *TinfoilDocument, b *tinfoilBindi
 	return &Verdict{
 		KeysetDigest: "sha256:" + hex.EncodeToString(b.cmSum[:]),
 		SPKI:         spki,
+		HPKEKey:      hpkeKey,
 		NotAfter:     notAfter,
 		Measurements: measurements,
 		RepoCommit:   rc.Project + "@" + rc.Revision,
@@ -358,6 +366,56 @@ func tinfoilTLSKey(cm []byte) (string, error) {
 		return "", fmt.Errorf("upstreamattest: tinfoil document attests no TLS key fingerprint (%q)", spki)
 	}
 	return strings.ToLower(spki), nil
+}
+
+// tinfoilHPKEKeyKEMs maps crypto_material's HPKE key formats to their KEMs.
+var tinfoilHPKEKeyKEMs = map[string]uint16{
+	"https://tinfoil.sh/key/x25519-hpke/v1":          ehbp.KEMX25519,
+	"https://tinfoil.sh/key/mlkem768-x25519-hpke/v1": ehbp.KEMMLKEM768X25519,
+}
+
+// tinfoilHPKEKey reads the HPKE key crypto_material attests, the key the
+// gateway seals each prompt to. An "hpke-pq" key (hybrid ML-KEM only) is
+// preferred over "hpke" when present, as tinfoil-go's transport prefers it:
+// sealing to X25519 beside it would leave recorded prompts open to a future
+// break of X25519 alone. A replica with neither is refused, since there is
+// nowhere to seal; one repeating either is refused rather than have the node
+// pick.
+func tinfoilHPKEKey(cm []byte) (*ehbp.PublicKey, error) {
+	var crypto struct {
+		Items []struct {
+			ID     string `json:"id"`
+			Format string `json:"format"`
+			Data   string `json:"data"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(cm, &crypto); err != nil {
+		return nil, fmt.Errorf("upstreamattest: tinfoil crypto_material: %w", err)
+	}
+	keys := map[string]*ehbp.PublicKey{}
+	for _, it := range crypto.Items {
+		if it.ID != "hpke" && it.ID != "hpke-pq" {
+			continue
+		}
+		if keys[it.ID] != nil {
+			return nil, fmt.Errorf("upstreamattest: tinfoil document attests two %q keys", it.ID)
+		}
+		kem, ok := tinfoilHPKEKeyKEMs[it.Format]
+		if !ok || (it.ID == "hpke-pq" && kem != ehbp.KEMMLKEM768X25519) {
+			return nil, fmt.Errorf("upstreamattest: tinfoil %q key format %q", it.ID, it.Format)
+		}
+		raw, err := hex.DecodeString(it.Data)
+		if err != nil {
+			return nil, fmt.Errorf("upstreamattest: tinfoil %q key: %w", it.ID, err)
+		}
+		if keys[it.ID], err = ehbp.NewPublicKey(kem, raw); err != nil {
+			return nil, fmt.Errorf("upstreamattest: tinfoil %q key: %w", it.ID, err)
+		}
+	}
+	if k := cmp.Or(keys["hpke-pq"], keys["hpke"]); k != nil {
+		return k, nil
+	}
+	return nil, errors.New("upstreamattest: tinfoil document attests no HPKE key")
 }
 
 func minTime(a, b time.Time) time.Time {

@@ -35,6 +35,9 @@ type Result struct {
 	ConfigDigest string `json:"config_digest,omitempty"`
 	ConfigName   string `json:"config_name,omitempty"`
 	TLSKeyFP     string `json:"tls_key_fp,omitempty"`
+	HPKEKey      string `json:"hpke_key,omitempty"`
+	HPKEFormat   string `json:"hpke_format,omitempty"`
+	HPKEPQKey    string `json:"hpke_pq_key,omitempty"`
 	Measurement  string `json:"measurement,omitempty"`
 	RuntimeRepo  string `json:"runtime_repo,omitempty"`
 	RuntimeTag   string `json:"runtime_tag,omitempty"`
@@ -98,6 +101,9 @@ func verify(v *tfverify.Verifier, req request, now time.Time) Result {
 		r.ConfigDigest, r.ConfigName = c.Digest, c.Name
 	}
 	r.TLSKeyFP, _ = f.TLSPublicKeyFP()
+	r.HPKEKey, _ = f.HPKEPublicKey()
+	r.HPKEFormat, _ = f.HPKEPublicKeyFormat()
+	r.HPKEPQKey, _ = f.HPKEPQPublicKey()
 	r.Measurement = f.EnclaveMeasurement().String()
 	if rt, ok := f.Runtime(); ok {
 		r.RuntimeRepo, r.RuntimeTag = rt.Repo, rt.Tag

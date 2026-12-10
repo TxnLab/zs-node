@@ -61,7 +61,9 @@ require (
 	github.com/sigstore/sigstore v1.10.8 // indirect
 	github.com/sigstore/sigstore-go v1.2.2 // indirect
 	github.com/sigstore/timestamp-authority/v2 v2.1.3 // indirect
+	github.com/sirupsen/logrus v1.9.4 // indirect
 	github.com/theupdateframework/go-tuf/v2 v2.4.2 // indirect
+	github.com/tinfoilsh/encrypted-http-body-protocol v0.8.0 // indirect
 	github.com/tinfoilsh/go-sev-guest v0.0.0-20261118213236-e9f4702918d3 // indirect
 	github.com/transparency-dev/formats v0.1.1 // indirect
 	github.com/transparency-dev/merkle v0.0.2 // indirect
@@ -88,3 +90,5 @@ require (
 )
 
 replace github.com/TxnLab/zs-node => ../../..
+
+tool github.com/tinfoilsh/encrypted-http-body-protocol/conformance/server
