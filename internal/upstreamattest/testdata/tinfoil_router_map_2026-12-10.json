@@ -1,0 +1,26 @@
+{
+  "models": {
+    "decision-large": {"repo": "", "project": "tinfoil-inference/decision-models", "tag": "v0.15.5", "revision": "v0.0.9"},
+    "decision-medium": {"repo": "", "project": "tinfoil-inference/decision-models", "tag": "v0.15.5", "revision": "v0.0.9"},
+    "decision-small": {"repo": "", "project": "tinfoil-inference/decision-models", "tag": "v0.15.5", "revision": "v0.0.9"},
+    "deepseek-v4-1-flash": {"repo": "", "project": "tinfoil-inference/deepseek-v4-1-flash", "tag": "v0.15.5", "revision": "v0.0.16"},
+    "doc-upload": {"repo": "tinfoilsh/confidential-doc-upload", "project": null, "tag": "v0.0.41", "revision": null},
+    "gemma4-31b": {"repo": "", "project": "tinfoil-inference/gemma4-31b", "tag": "v0.15.5", "revision": "v0.0.36"},
+    "glm-5-3": {"repo": "", "project": "tinfoil-inference/glm-5-3", "tag": "v0.15.5", "revision": "v0.0.15"},
+    "gpt-oss-120b": {"repo": "", "project": "tinfoil-inference/gpt-oss-120b", "tag": "v0.15.5", "revision": "v0.0.33"},
+    "gpt-oss-safeguard-120b": {"repo": "", "project": "tinfoil-inference/gpt-oss-safeguard-120b", "tag": "v0.15.5", "revision": "v0.0.15"},
+    "inkling-2-small": {"repo": "", "project": "tinfoil-inference/inkling-2-small", "tag": "v0.15.5", "revision": "v0.0.11"},
+    "kimi-k3-1-pro": {"repo": "", "project": "tinfoil-inference/kimi-k3-1-pro", "tag": "v0.15.5", "revision": "v0.0.12"},
+    "llama3-3-70b": {"repo": "", "project": "tinfoil-inference/llama3-3-70b", "tag": "v0.15.5", "revision": "v0.0.33"},
+    "nemotron-3-diarization": {"repo": "", "project": "tinfoil-inference/small-models", "tag": "v0.15.5", "revision": "v0.0.14"},
+    "nomic-embed-text": {"repo": "", "project": "tinfoil-inference/small-models", "tag": "v0.15.5", "revision": "v0.0.14"},
+    "pii-filter": {"repo": "tinfoilsh/confidential-pii-cpu", "project": null, "tag": "v0.4.0", "revision": null},
+    "qwen-embed-text": {"repo": "", "project": "tinfoil-inference/small-models", "tag": "v0.15.5", "revision": "v0.0.14"},
+    "qwen3-tts": {"repo": "", "project": "tinfoil-inference/small-models", "tag": "v0.15.5", "revision": "v0.0.14"},
+    "voxtral-mini-4b-realtime": {"repo": "", "project": "tinfoil-inference/small-models", "tag": "v0.15.5", "revision": "v0.0.14"},
+    "voxtral-small-24b": {"repo": "", "project": "tinfoil-inference/voxtral-small-24b", "tag": "v0.15.5", "revision": "v0.0.19"},
+    "voxtral-tts": {"repo": "", "project": "tinfoil-inference/small-models", "tag": "v0.15.5", "revision": "v0.0.14"},
+    "websearch": {"repo": "tinfoilsh/confidential-websearch", "project": null, "tag": "v0.5.19", "revision": null},
+    "whisper-large-v3-turbo": {"repo": "", "project": "tinfoil-inference/small-models", "tag": "v0.15.5", "revision": "v0.0.14"}
+  }
+}

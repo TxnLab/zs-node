@@ -70,12 +70,6 @@ func checkUpstreamAttestationWith(ctx context.Context, rep *doctorReport, cfg *c
 			"the appraisal passed because tee.upstream_attestation.allow_root_backdoor_env permits this; the measurement does not pin what runs, and payers see the concession.",
 			c)
 	}
-	for _, l := range v.LegacyModelRepos {
-		rep.warn(secUpstream, "model enclave pin",
-			"admitted on the entry's old repository label, which no longer names what the router verifies; "+
-				"list the config-registry project in tee.upstream_attestation.require_model_repos instead, as a later release will refuse the label.",
-			l)
-	}
 }
 
 func shortDigest(d string) string {

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sync"
 	"time"
 )
@@ -258,16 +257,6 @@ func (l *Lease) Refresh(ctx context.Context) error {
 			slog.String("now_release", next.RepoCommit),
 			slog.String("was_release_digest", prev.ImageDigest),
 			slog.String("now_release_digest", next.ImageDigest))
-	}
-	// Boot logs the first set; a refresh reports only a change, such as
-	// Tinfoil moving a model the config names by repository into its
-	// registry mid-run, which would otherwise go unseen until a restart.
-	if prev != nil && !slices.Equal(prev.LegacyModelRepos, next.LegacyModelRepos) {
-		for _, m := range next.LegacyModelRepos {
-			l.log.Warn("tinfoil model admitted on its old repository label; list its config-registry project "+
-				"in tee.upstream_attestation.require_model_repos instead, as a later release will refuse the label",
-				slog.String("model", m))
-		}
 	}
 	return nil
 }

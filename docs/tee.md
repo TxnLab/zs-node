@@ -1706,20 +1706,16 @@ What the node checks at boot and at every `refresh_interval`:
   connection presents. Every request then goes over a connection pinned to it.
 - **The model map.** The router's published map
   (`/.well-known/tinfoil-proxy`), read through the pinned connection, must
-  send every model you declare to an enclave in `require_model_repos`. Most
-  entries name a config-registry `project`, which is what the router verifies
-  that model's enclaves against, beside an older `repo` that it no longer
-  verifies against. The node pins the project, or the repo for an entry with
-  no project. For now it also accepts the old repo name, with a warning at
-  boot, in `zs-node doctor`, and at a refresh where the set changes; a later
-  release will refuse it, so replace each one with the project the warning
-  names. While it accepts one, the project must be in Tinfoil's registry
-  (`tinfoil-inference/`) and must stay the one it was first admitted with: a
-  model moved to another project behind the same repo name stops your node
-  serving until you restart it or list the project. A config that names
-  projects needs this zs-node release or later; an older one reads the repo
-  alone and refuses to start. The map is read only at these checks, so a map
-  changed in between goes unseen for up to one `refresh_interval`.
+  send every model you declare to an enclave in `require_model_repos`. Each
+  model entry names a config-registry `project` (`tinfoil-inference/<name>`),
+  which is what the router verifies that model's enclaves against; the
+  enclaves outside the registry (doc-upload, pii-filter, websearch) name a
+  GitHub `repo` instead. The node pins the project, or the repo for an entry
+  with no project. A config listing a model's older `tinfoilsh/confidential-*`
+  repository is refused, and the refusal names the project to list for each
+  such model. Pinning projects needs zs-node 0.39.0 or later. The map is read
+  only at these checks, so a map changed in between goes unseen for up to one
+  `refresh_interval`.
 - **Cache salting.** The router's measured config must set
   `CACHE_SALT_ENABLED: "true"`. Without it the router ignores
   `user_cache_secret`, and every caller shares one prompt cache.

@@ -269,10 +269,9 @@ type TEEUpstreamAttestationConfig struct {
 	// (upstreamattest.CheckTinfoilModels). An identity is the entry's
 	// config-registry project ("tinfoil-inference/<name>") where it names
 	// one, else its GitHub repository ("owner/name"); the field keeps its
-	// name because deployed configs carry it. For now an entry's old
-	// repository label is also accepted beside a project, with a warning;
-	// a config naming projects does not boot on a zs-node older than this
-	// change, which read the repository alone.
+	// name because deployed configs carry it. Tinfoil's model entries name
+	// only a project since 2026-12, so a config listing their old
+	// tinfoilsh/confidential-* repositories matches nothing.
 	//
 	// The same reasoning makes it required. Appraising the router says
 	// which code reads the prompt first; the router then forwards to a

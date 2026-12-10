@@ -129,11 +129,6 @@ func bootedTinfoil(cfg *config.Config, client *upstreamattest.Client, lease *ups
 		slog.String("keyset_digest", v.KeysetDigest),
 		slog.Time("lease_expires_at", v.NotAfter),
 	)
-	for _, l := range v.LegacyModelRepos {
-		log.Warn("tinfoil model admitted on its old repository label; list its config-registry project "+
-			"in tee.upstream_attestation.require_model_repos instead, as a later release will refuse the label",
-			slog.String("model", l))
-	}
 	return newTinfoilUpstreamAttestation(client, lease, v)
 }
 

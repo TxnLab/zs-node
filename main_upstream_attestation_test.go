@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -163,27 +162,6 @@ func TestUpstreamAttestation_TinfoilPayerScopeOnEveryCallShape(t *testing.T) {
 		} else if sent.Secret != first {
 			t.Errorf("%s left the payer's cache namespace", shapes[i])
 		}
-	}
-}
-
-// A model admitted on its old repository label boots, and says so at WARN:
-// the operator's config names a label the router no longer verifies against.
-func TestBootedTinfoil_WarnsOnALegacyRepoLabel(t *testing.T) {
-	client, err := upstreamattest.NewClient("https://inference.tinfoil.sh/v1", "k")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const entry = "m: tinfoilsh/confidential-m (verified as tinfoil-inference/m)"
-	v := &upstreamattest.Verdict{KeysetDigest: "sha256:aa", NotAfter: time.Now().Add(time.Hour), VerifiedAt: time.Now(),
-		LegacyModelRepos: []string{entry}}
-	lease := upstreamattest.NewLease(noopAppraiser{}, v, time.Minute, discardLogger())
-	var buf strings.Builder
-	log := slog.New(slog.NewTextHandler(&buf, nil))
-	if bootedTinfoil(&config.Config{}, client, lease, v, log) == nil {
-		t.Fatal("no upstream attestation")
-	}
-	if !strings.Contains(buf.String(), "level=WARN") || !strings.Contains(buf.String(), entry) {
-		t.Errorf("log does not warn on %q:\n%s", entry, buf.String())
 	}
 }
 

@@ -181,6 +181,7 @@ type tfPlatformStatement struct {
 type tfProxyMap struct {
 	Models map[string]struct {
 		Repo     string `json:"repo"`
+		Project  string `json:"project"`
 		Tag      string `json:"tag"`
 		Enclaves map[string]struct {
 			Predicate string `json:"predicate"`
@@ -748,8 +749,10 @@ func TestTF_RouterMap(t *testing.T) {
 	tfGetJSON(t, t.Context(), "https://"+tfRouter()+tfProxyMapPath, &m)
 	platforms := map[string]int{}
 	for name, model := range m.Models {
-		if model.Repo == "" || model.Tag == "" {
-			t.Errorf("%s: no repo/tag", name)
+		// A registry model names a project and an empty repo; the enclaves
+		// outside the registry name a repo alone.
+		if (model.Repo == "" && model.Project == "") || model.Tag == "" {
+			t.Errorf("%s: no project, repo or tag", name)
 		}
 		if model.Verification.Verified != model.Verification.Configured {
 			t.Errorf("%s: router verified %d of %d replicas", name, model.Verification.Verified, model.Verification.Configured)
