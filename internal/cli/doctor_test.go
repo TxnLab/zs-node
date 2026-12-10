@@ -1125,6 +1125,22 @@ zs:
 	}
 }
 
+// The probe sends unsealed requests, which a Tinfoil gateway node never sends,
+// so its verdicts would describe another node.
+func TestBackendTarget_SkipsATinfoilGateway(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.LLM.Provider = "openai_passthrough"
+	cfg.LLM.OpenAI.BaseURL = "https://inference-gateway.tinfoil.sh/v1"
+	cfg.TEE.UpstreamAttestation.Protocol = config.TEEUpstreamProtocolTinfoilGatewayV1
+	if base, skip := backendTarget(cfg, doctorFlags{}); base != "" || !strings.Contains(skip, "gateway") {
+		t.Fatalf("backendTarget = %q, %q; want a skip naming the gateway", base, skip)
+	}
+	cfg.TEE.UpstreamAttestation.Protocol = config.TEEUpstreamProtocolTinfoilV3
+	if base, skip := backendTarget(cfg, doctorFlags{}); base == "" || skip != "" {
+		t.Fatalf("a router node was skipped: %q", skip)
+	}
+}
+
 // --base-url is how an operator checks an upgraded backend before touching
 // their config.
 func TestDoctor_BaseURLOverridesConfig(t *testing.T) {

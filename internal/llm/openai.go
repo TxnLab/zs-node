@@ -400,6 +400,17 @@ func (p *OpenAIPassthrough) AllowsUpstreamRetention() bool { return p.allowUpstr
 // that hint, clamped to maxDelay; otherwise it uses exponential backoff
 // (baseDelay << attempt, clamped to maxDelay) with full jitter to avoid
 // synchronized retries against an already-struggling upstream.
+// isTerminalTransport reports a transport error that is a verdict rather than
+// a network failure: a sealing transport refusing to send, or refusing what
+// came back. Retrying one re-runs the inference for the same refusal.
+func isTerminalTransport(err error) bool {
+	t, ok := errors.AsType[interface {
+		error
+		TerminalTransport() bool
+	}](err)
+	return ok && t.TerminalTransport()
+}
+
 func (p *OpenAIPassthrough) nextBackoff(attempt int, retryAfter, slept time.Duration) (time.Duration, bool) {
 	return p.retry.next(attempt, retryAfter, slept)
 }
@@ -862,7 +873,7 @@ func (p *OpenAIPassthrough) postJSON(ctx context.Context, path string, body []by
 		resp, err := p.Client.Do(req)
 		if err != nil {
 			// Transport failure before any response — retryable.
-			if d, ok := p.nextBackoff(attempt, 0, slept); ok {
+			if d, ok := p.nextBackoff(attempt, 0, slept); ok && !isTerminalTransport(err) {
 				p.logRetry(0, attempt, d)
 				if werr := sleepCtx(ctx, d); werr != nil {
 					return nil, werr
@@ -1058,7 +1069,7 @@ func (p *OpenAIPassthrough) postStream(ctx context.Context, path string, body []
 		resp, err := p.Client.Do(req)
 		if err != nil {
 			// Transport failure before any response — retryable.
-			if d, ok := p.nextBackoff(attempt, 0, slept); ok {
+			if d, ok := p.nextBackoff(attempt, 0, slept); ok && !isTerminalTransport(err) {
 				p.logRetry(0, attempt, d)
 				if werr := sleepCtx(ctx, d); werr != nil {
 					return werr

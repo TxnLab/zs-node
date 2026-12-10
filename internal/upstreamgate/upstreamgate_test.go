@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/TxnLab/zerosignal/go/attest"
 
@@ -55,6 +56,41 @@ func TestNew_Tinfoil(t *testing.T) {
 	}
 	if !slices.Equal(tg.DeclaredModels, []string{"gpt-oss-120b"}) {
 		t.Errorf("DeclaredModels = %v", tg.DeclaredModels)
+	}
+}
+
+func TestNew_TinfoilGateway(t *testing.T) {
+	cfg := cfgFor(config.TEEUpstreamProtocolTinfoilGatewayV1)
+	cfg.TEE.UpstreamAttestation.RequireModelRepos = []string{"tinfoil-inference/gpt-oss-120b"}
+	g, c, err := New(cfg, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg, ok := g.(*upstreamattest.TinfoilGatewayGate)
+	if !ok {
+		t.Fatalf("appraiser is %T, want *TinfoilGatewayGate", g)
+	}
+	if tg.Client != c || c == nil {
+		t.Error("the gate does not use the client New returns")
+	}
+	if !slices.Equal(tg.Policy.ModelRepos, cfg.TEE.UpstreamAttestation.RequireModelRepos) {
+		t.Errorf("ModelRepos = %v", tg.Policy.ModelRepos)
+	}
+	if tg.Policy.VerifyTDX == nil {
+		t.Error("no TDX verifier, so a replica's hardware evidence goes unchecked")
+	}
+	if !slices.Equal(tg.DeclaredModels, []string{"gpt-oss-120b"}) {
+		t.Errorf("DeclaredModels = %v", tg.DeclaredModels)
+	}
+	// A kept replica is held to the lease's staleness bound at the node's
+	// own refresh interval, not the default one.
+	cfg.TEE.UpstreamAttestation.RefreshInterval = 3 * time.Minute
+	g, _, err = New(cfg, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := g.(*upstreamattest.TinfoilGatewayGate).KeepFor, upstreamattest.LeaseStaleAfter(3*time.Minute); got != want {
+		t.Errorf("KeepFor = %s, want %s", got, want)
 	}
 }
 

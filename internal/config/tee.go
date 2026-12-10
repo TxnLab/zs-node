@@ -7,6 +7,14 @@ package config
 
 import "github.com/TxnLab/zerosignal/go/inject"
 
+// TextDiscoveryIsAuthoritative reports whether the text provider's model list
+// is the node's own appraisal, so a declared model missing from it has nowhere
+// to be served. True under tinfoil-gateway/v1, whose discovery is the set of
+// models with an admitted enclave.
+func (c *Config) TextDiscoveryIsAuthoritative() bool {
+	return c.TEE.UpstreamAttestation.Protocol == TEEUpstreamProtocolTinfoilGatewayV1
+}
+
 // TEEPosture derives the posture block published on
 // /v1/zs/attestation (inject.TEEPosture), or nil when this node
 // advertises no TEE at all.

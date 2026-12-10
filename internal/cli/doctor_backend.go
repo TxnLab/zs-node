@@ -488,6 +488,11 @@ func backendTarget(cfg *config.Config, f doctorFlags) (base, skip string) {
 		return "", "zs.relay_only is set — a relay forwards traffic and serves no inference, so there is no backend to check"
 	case cfg.LLM.Provider == "":
 		return "", "no llm.provider configured (image-only node) — there is no chat backend to check"
+	case cfg.TEE.UpstreamAttestation.Protocol == config.TEEUpstreamProtocolTinfoilGatewayV1:
+		// The probe would send its requests unsealed, to a gateway that
+		// carries only sealed prompts, so its verdicts would describe
+		// requests the daemon never sends.
+		return "", "the backend is Tinfoil's inference gateway, which the daemon reaches only through prompts sealed to the enclaves the Upstream attestation section appraises; the boot's usage and Responses probes run through that sealing, so start the node to check the route"
 	case cfg.LLM.Provider == "vertexai":
 		return "", "llm.provider: vertexai authenticates with Application Default Credentials rather than a bearer token, and publishes no /v1/models — its catalog is operator-declared and can't be interrogated"
 	case cfg.LLM.Provider == "local":

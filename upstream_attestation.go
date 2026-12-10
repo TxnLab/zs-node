@@ -29,6 +29,7 @@ import (
 var (
 	_ llm.UpstreamAttestor = (*upstreamattest.Attestor)(nil)
 	_ llm.UpstreamAttestor = (*upstreamattest.TinfoilAttestor)(nil)
+	_ llm.UpstreamAttestor = (*upstreamattest.TinfoilGatewayAttestor)(nil)
 )
 
 // buildUpstreamGate is upstreamgate.New, a variable so a test can drive
@@ -61,6 +62,9 @@ func setUpUpstreamAttestation(
 		return nil, err
 	}
 	ulog := log.With(slog.String("component", "upstreamattest"))
+	if gw, ok := gate.(*upstreamattest.TinfoilGatewayGate); ok {
+		gw.Log = ulog
+	}
 
 	bootCtx, cancel := context.WithTimeout(ctx, upstreamgate.BootBudget)
 	defer cancel()
@@ -71,9 +75,14 @@ func setUpUpstreamAttestation(
 	lease := upstreamattest.NewLease(gate, v, cfg.TEE.UpstreamAttestation.ResolvedRefreshInterval(), ulog)
 
 	var out *upstreamAttestation
-	if cfg.TEE.UpstreamAttestation.Protocol == config.TEEUpstreamProtocolTinfoilV3 {
+	switch cfg.TEE.UpstreamAttestation.Protocol {
+	case config.TEEUpstreamProtocolTinfoilGatewayV1:
+		// No pin: the gateway is no enclave. Each prompt is sealed to an
+		// admitted enclave's key instead, by the transport.
+		return bootedTinfoilGateway(cfg, client, lease, v, log), nil
+	case config.TEEUpstreamProtocolTinfoilV3:
 		out = bootedTinfoil(cfg, client, lease, v, log)
-	} else {
+	default:
 		out = bootedACI(cfg, client, lease, v, log, ulog)
 	}
 
@@ -146,6 +155,34 @@ func newTinfoilUpstreamAttestation(client *upstreamattest.Client, lease *upstrea
 	}
 }
 
+// bootedTinfoilGateway is the tinfoil-gateway/v1 half of
+// setUpUpstreamAttestation after the appraisal.
+func bootedTinfoilGateway(cfg *config.Config, client *upstreamattest.Client, lease *upstreamattest.Lease, v *upstreamattest.Verdict, log *slog.Logger) *upstreamAttestation {
+	log.Info("tinfoil gateway enclaves appraised",
+		slog.String("base_url", cfg.LLM.OpenAI.BaseURL),
+		slog.Int("enclaves", len(v.Enclaves)),
+		slog.String("releases", v.RepoCommit),
+		slog.String("keyset_digest", v.KeysetDigest),
+		slog.Time("lease_expires_at", v.NotAfter),
+	)
+	return newTinfoilGatewayUpstreamAttestation(client, lease, v)
+}
+
+// newTinfoilGatewayUpstreamAttestation is bootedTinfoilGateway without the
+// log line.
+func newTinfoilGatewayUpstreamAttestation(client *upstreamattest.Client, lease *upstreamattest.Lease, v *upstreamattest.Verdict) *upstreamAttestation {
+	return &upstreamAttestation{
+		Protocol: inject.UpstreamProtocolTinfoilGatewayV1,
+		// The gateway relays a replica's document for the enclave= a payer
+		// names, from Enclaves, with the payer's own nonce.
+		ReportURL: client.HostRoot() + upstreamattest.TinfoilAttestationPath,
+		Lease:     lease,
+		Attestor:  upstreamattest.NewTinfoilGatewayAttestor(lease),
+		Verdict:   v,
+		Transport: upstreamattest.NewGatewayTransport(lease, nil),
+	}
+}
+
 // Evidence reports what the node should publish about its upstream right
 // now, for the TEE evidence bundle. Nil when a is nil or the lease is not
 // live.
@@ -182,6 +219,7 @@ func (a *upstreamAttestation) Evidence(baseURL string) *inject.UpstreamAttestati
 		// normal case — an appraisal that conceded nothing publishes
 		// nothing here, and one that conceded says so.
 		CarveOuts: append([]string(nil), v.CarveOuts...),
+		Enclaves:  v.PublishedEnclaves(),
 	}
 }
 

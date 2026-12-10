@@ -24,6 +24,7 @@ import (
 	"github.com/TxnLab/zs-node/internal/config"
 	"github.com/TxnLab/zs-node/internal/llm"
 	"github.com/TxnLab/zs-node/internal/upstreamattest"
+	"github.com/TxnLab/zs-node/internal/upstreamattest/ehbp/ehbptest"
 )
 
 // stubAttestor records what the provider handed it.
@@ -714,6 +715,61 @@ func TestSetUpUpstreamAttestation_DispatchesOnProtocol(t *testing.T) {
 		if ua.Transport == nil {
 			t.Errorf("%s: no pinned transport handed to the provider", tc.protocol)
 		}
+	}
+}
+
+// gatewayAppraiser stands in for a tinfoil-gateway/v1 appraisal: one admitted
+// enclave, and no pin, since the gateway is no enclave.
+type gatewayAppraiser struct{ v *upstreamattest.Verdict }
+
+func (a gatewayAppraiser) Run(context.Context, time.Time) (*upstreamattest.Verdict, error) {
+	return a.v, nil
+}
+
+// Under the gateway the provider must get the sealing transport, never the
+// router's pinned one (which pins nothing here) and never none, and the
+// evidence must list the enclaves the digest is derived from.
+func TestSetUpUpstreamAttestation_GatewaySealsRatherThanPins(t *testing.T) {
+	const base = "https://inference-gateway.tinfoil.sh/v1"
+	v := &upstreamattest.Verdict{
+		KeysetDigest: "sha256:bb",
+		Enclaves: []upstreamattest.GatewayEnclave{{
+			Model: "glm-5-3", Host: "inf1.tinfoil.example", Key: ehbptest.New(t).Key,
+			KeysetDigest: "sha256:" + strings.Repeat("a", 64), NotAfter: time.Now().Add(time.Hour),
+		}},
+		NotAfter: time.Now().Add(time.Hour), VerifiedAt: time.Now(),
+	}
+	cfg := aciUpstreamConfig(base)
+	cfg.TEE.UpstreamAttestation.Protocol = config.TEEUpstreamProtocolTinfoilGatewayV1
+	prev := buildUpstreamGate
+	buildUpstreamGate = func(*config.Config, string) (upstreamattest.Appraiser, *upstreamattest.Client, error) {
+		c, err := upstreamattest.NewClient(base, "k")
+		return gatewayAppraiser{v}, c, err
+	}
+	ua, err := setUpUpstreamAttestation(t.Context(), cfg, discardLogger())
+	buildUpstreamGate = prev
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ua.Transport.(*upstreamattest.GatewayTransport); !ok {
+		t.Fatalf("transport = %T, want the sealing transport", ua.Transport)
+	}
+	if _, ok := ua.Attestor.(*upstreamattest.TinfoilGatewayAttestor); !ok {
+		t.Fatalf("attestor = %T", ua.Attestor)
+	}
+	ev := ua.Evidence(base)
+	if ev == nil || ev.Protocol != "tinfoil-gateway/v1" || ev.KeysetDigest != "sha256:bb" ||
+		ev.ReportURL != "https://inference-gateway.tinfoil.sh/.well-known/tinfoil-attestation" {
+		t.Fatalf("evidence = %+v", ev)
+	}
+	if len(ev.Enclaves) != 1 || ev.Enclaves[0] != (inject.UpstreamEnclave{Model: "glm-5-3", Host: "inf1.tinfoil.example", KeysetDigest: "sha256:" + strings.Repeat("a", 64)}) {
+		t.Fatalf("enclaves = %+v", ev.Enclaves)
+	}
+	if _, err := ua.Attestor.PinRequest("PAYER", []byte(`{"model":"glm-5-3"}`)); err != nil {
+		t.Fatalf("PinRequest for an admitted model: %v", err)
+	}
+	if _, err := ua.Attestor.PinRequest("PAYER", []byte(`{"model":"other"}`)); err == nil {
+		t.Fatal("PinRequest passed a model no enclave serves")
 	}
 }
 
