@@ -236,8 +236,11 @@ func TestCheckWorkflowIdentity(t *testing.T) {
 		b, _ := asn1.MarshalWithParams(s, "utf8")
 		return b
 	}
+	runner := func(env string) pkix.Extension {
+		return pkix.Extension{Id: oidFulcioRunnerEnvironment, Value: utf8(env)}
+	}
 	source := func(repo, ref string) []pkix.Extension {
-		return []pkix.Extension{{Id: oidFulcioSourceRepoURI, Value: utf8(repo)}, {Id: oidFulcioSourceRepoRef, Value: utf8(ref)}}
+		return []pkix.Extension{{Id: oidFulcioSourceRepoURI, Value: utf8(repo)}, {Id: oidFulcioSourceRepoRef, Value: utf8(ref)}, runner("github-hosted")}
 	}
 	ourSource := source("https://github.com/tinfoilsh/confidential-model-router", "refs/tags/v0.0.179")
 
@@ -304,6 +307,13 @@ func TestCheckWorkflowIdentity(t *testing.T) {
 			exts: []pkix.Extension{{Id: oidFulcioIssuerV2, Value: issuerV2}},
 			source: append(source("https://github.com/tinfoilsh/confidential-model-router", "refs/tags/v0.0.179"),
 				pkix.Extension{Id: oidFulcioSourceRepoURI, Value: utf8("https://github.com/attacker/fork")})},
+		// Our repository and tag, on a runner whose host is not GitHub's.
+		{name: "a self-hosted runner", uris: []string{good},
+			exts:   []pkix.Extension{{Id: oidFulcioIssuerV2, Value: issuerV2}},
+			source: []pkix.Extension{ourSource[0], ourSource[1], runner("self-hosted")}},
+		{name: "no runner environment", uris: []string{good},
+			exts:   []pkix.Extension{{Id: oidFulcioIssuerV2, Value: issuerV2}},
+			source: []pkix.Extension{ourSource[0], ourSource[1]}},
 		{name: "the release workflow at the tag", uris: []string{good}, exts: []pkix.Extension{{Id: oidFulcioIssuerV2, Value: issuerV2}}, ok: true},
 		{name: "the deprecated issuer form alone", uris: []string{good}, exts: []pkix.Extension{{Id: oidFulcioIssuerV1, Value: []byte(githubActionsIssuer)}}, ok: true},
 		{name: "no issuer", uris: []string{good}},
@@ -336,6 +346,22 @@ func TestCheckWorkflowIdentity(t *testing.T) {
 				t.Errorf("err = %v, want ok=%v", err, tc.ok)
 			}
 		})
+	}
+}
+
+// A pinned workflow is a file name, not a pattern: its dot matches a dot.
+func TestWorkflowSAN_PinnedWorkflowIsLiteral(t *testing.T) {
+	s := sigstoreSigner{Repo: "tinfoilsh/cvmimage", Tag: "v0.15.5", Workflow: "release.yml"}
+	base := "https://github.com/tinfoilsh/cvmimage/.github/workflows/"
+	for san, want := range map[string]bool{
+		base + "release.yml@refs/tags/v0.15.5":          true,
+		base + "releaseXyml@refs/tags/v0.15.5":          false,
+		base + "platform-release.yml@refs/tags/v0.15.5": false,
+		base + "release.yaml@refs/tags/v0.15.5":         false,
+	} {
+		if got := s.workflowSAN().MatchString(san); got != want {
+			t.Errorf("%s: match = %v, want %v", san, got, want)
+		}
 	}
 }
 

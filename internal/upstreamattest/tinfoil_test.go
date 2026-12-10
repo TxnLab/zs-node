@@ -175,11 +175,10 @@ func rebind(t *testing.T, doc *TinfoilDocument) {
 }
 
 const (
-	tdxQuoteHeaderLen = 48
-	tdxReportDataOff  = 520
-	tdxMRTDOff        = 136
-	tdxRTMR0Off       = 328
-	tdxRTMR3Off       = 472
+	tdxReportDataOff = 520
+	tdxMRTDOff       = 136
+	tdxRTMR0Off      = 328
+	tdxRTMR3Off      = 472
 )
 
 func editReport(t *testing.T, doc *TinfoilDocument, f func([]byte)) {

@@ -106,22 +106,37 @@ type TinfoilDocument struct {
 	} `json:"cpu_evidence"`
 	CryptoMaterial string `json:"crypto_material"`
 	DeviceEvidence string `json:"device_evidence"`
-	Collateral     []struct {
+	// CollateralFormat is set by an enclave whose collateral is the config
+	// registry's (tinfoil_registry.go); a GitHub-released enclave, the
+	// router among them, leaves it out.
+	CollateralFormat string `json:"collateral_format,omitempty"`
+	Collateral       []struct {
 		ID   string          `json:"id"`
 		Data json.RawMessage `json:"data"`
 	} `json:"collateral"`
 }
 
 func (d *TinfoilDocument) collateral(id string, out any) (bool, error) {
+	raw, ok := d.collateralRaw(id)
+	if !ok {
+		return false, nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return true, fmt.Errorf("upstreamattest: tinfoil collateral %q: %w", id, err)
+	}
+	return true, nil
+}
+
+// collateralRaw returns the entry with id. Two entries with one id would let
+// a check read one and the hardware bind the other, so the first is used and
+// bindTinfoilDocument refuses duplicates before any check runs.
+func (d *TinfoilDocument) collateralRaw(id string) (json.RawMessage, bool) {
 	for _, c := range d.Collateral {
 		if c.ID == id {
-			if err := json.Unmarshal(c.Data, out); err != nil {
-				return true, fmt.Errorf("upstreamattest: tinfoil collateral %q: %w", id, err)
-			}
-			return true, nil
+			return c.Data, true
 		}
 	}
-	return false, nil
+	return nil, false
 }
 
 // tinfoilRelease is a code or platform collateral entry: which release, and
@@ -209,6 +224,9 @@ type TinfoilPolicy struct {
 
 	// sigstore overrides the pinned public-good trust, for tests only.
 	sigstore *sigstoreTrust
+
+	// registry overrides the pinned registry trust, for tests only.
+	registry *registryTrust
 }
 
 // SNPEndorsement is the VCEK and its chain as the document carries them.
@@ -231,43 +249,18 @@ func AppraiseTinfoil(ctx context.Context, doc *TinfoilDocument, nonceHex string,
 		trust = publicGoodSigstore
 	}
 
-	nonce, err := hex.DecodeString(nonceHex)
-	if err != nil || len(nonce) != 32 {
-		return nil, errors.New("upstreamattest: tinfoil nonce must be 32 bytes of hex")
-	}
-
-	// 1. V3, and our nonce. V2 binds no nonce, so a recording of one is
-	// indistinguishable from the enclave answering now.
-	if doc.Format != tinfoilFormatV3 {
-		return nil, fmt.Errorf("upstreamattest: tinfoil document format %q, want %q", doc.Format, tinfoilFormatV3)
-	}
-	if doc.Challenge.ReportDataAlgorithm != tinfoilReportDataV1 {
-		return nil, fmt.Errorf("upstreamattest: tinfoil report_data algorithm %q", doc.Challenge.ReportDataAlgorithm)
-	}
-
-	// 2. What the hardware must carry: SHA256(algorithm ‖ nonce ‖
-	// sha256(crypto_material) ‖ sha256(device_evidence)) ‖ 0³². Recomputed
-	// from the sections as served, so the sections are attested rather
-	// than merely present.
-	cm, err := base64.StdEncoding.DecodeString(doc.CryptoMaterial)
+	b, err := bindTinfoilDocument(doc, nonceHex)
 	if err != nil {
-		return nil, fmt.Errorf("upstreamattest: tinfoil crypto_material: %w", err)
+		return nil, err
 	}
-	de, err := base64.StdEncoding.DecodeString(doc.DeviceEvidence)
-	if err != nil {
-		return nil, fmt.Errorf("upstreamattest: tinfoil device_evidence: %w", err)
-	}
-	cmSum, deSum := sha256.Sum256(cm), sha256.Sum256(de)
-	h := sha256.New()
-	h.Write([]byte(tinfoilReportDataV1))
-	h.Write(nonce)
-	h.Write(cmSum[:])
-	h.Write(deSum[:])
-	want := append(h.Sum(nil), make([]byte, 32)...)
+	report, want, cm, cmSum := b.report, b.want, b.cm, b.cmSum
 
-	report, err := base64.StdEncoding.DecodeString(doc.CPUEvidence.ReportBase64)
-	if err != nil {
-		return nil, fmt.Errorf("upstreamattest: tinfoil cpu report: %w", err)
+	// The router's identity in the registry is not known until Tinfoil
+	// moves it there, and guessing one would admit whatever the registry
+	// endorses under that name. AppraiseTinfoilReplica takes the identity
+	// from its caller; the router's will be config when it exists.
+	if doc.CollateralFormat != "" {
+		return nil, fmt.Errorf("upstreamattest: tinfoil router publishes %q collateral, which this build cannot hold to a router identity yet", doc.CollateralFormat)
 	}
 
 	var code tinfoilRelease
@@ -349,20 +342,9 @@ func AppraiseTinfoil(ctx context.Context, doc *TinfoilDocument, nonceHex string,
 	}
 
 	// 5. The TLS key the channel will be pinned to.
-	var crypto tinfoilSection
-	if err := json.Unmarshal(cm, &crypto); err != nil {
-		return nil, fmt.Errorf("upstreamattest: tinfoil crypto_material: %w", err)
-	}
-	var spki string
-	for _, it := range crypto.Items {
-		if it.ID == "tls" {
-			if err := json.Unmarshal(it.Data, &spki); err != nil {
-				return nil, fmt.Errorf("upstreamattest: tinfoil tls item: %w", err)
-			}
-		}
-	}
-	if b, err := hex.DecodeString(spki); err != nil || len(b) != sha256.Size {
-		return nil, fmt.Errorf("upstreamattest: tinfoil document attests no TLS key fingerprint (%q)", spki)
+	spki, err := tinfoilTLSKey(cm)
+	if err != nil {
+		return nil, err
 	}
 
 	// 6. The vendor's signature and revocation data, LAST, because it is
@@ -375,13 +357,64 @@ func AppraiseTinfoil(ctx context.Context, doc *TinfoilDocument, nonceHex string,
 
 	return &Verdict{
 		KeysetDigest: "sha256:" + hex.EncodeToString(cmSum[:]),
-		SPKI:         strings.ToLower(spki),
+		SPKI:         spki,
 		NotAfter:     now.Add(tinfoilVerdictLifetime),
 		Measurements: measurements,
 		RepoCommit:   code.Repo + "@" + code.Tag,
 		ImageDigest:  code.Digest,
 		VerifiedAt:   now,
 	}, nil
+}
+
+// bindTinfoilDocument runs the checks every V3 document starts with, and
+// returns the report and the REPORT_DATA it must carry.
+func bindTinfoilDocument(doc *TinfoilDocument, nonceHex string) (*tinfoilBinding, error) {
+	nonce, err := hex.DecodeString(nonceHex)
+	if err != nil || len(nonce) != 32 {
+		return nil, errors.New("upstreamattest: tinfoil nonce must be 32 bytes of hex")
+	}
+
+	// 1. V3, and our nonce. V2 binds no nonce, so a recording of one is
+	// indistinguishable from the enclave answering now.
+	if doc.Format != tinfoilFormatV3 {
+		return nil, fmt.Errorf("upstreamattest: tinfoil document format %q, want %q", doc.Format, tinfoilFormatV3)
+	}
+	if doc.Challenge.ReportDataAlgorithm != tinfoilReportDataV1 {
+		return nil, fmt.Errorf("upstreamattest: tinfoil report_data algorithm %q", doc.Challenge.ReportDataAlgorithm)
+	}
+	seen := map[string]bool{}
+	for _, c := range doc.Collateral {
+		if seen[c.ID] {
+			return nil, fmt.Errorf("upstreamattest: tinfoil document carries collateral %q twice", c.ID)
+		}
+		seen[c.ID] = true
+	}
+
+	// 2. What the hardware must carry: SHA256(algorithm ‖ nonce ‖
+	// sha256(crypto_material) ‖ sha256(device_evidence)) ‖ 0³². Recomputed
+	// from the sections as served, so the sections are attested rather
+	// than merely present.
+	cm, err := base64.StdEncoding.DecodeString(doc.CryptoMaterial)
+	if err != nil {
+		return nil, fmt.Errorf("upstreamattest: tinfoil crypto_material: %w", err)
+	}
+	de, err := base64.StdEncoding.DecodeString(doc.DeviceEvidence)
+	if err != nil {
+		return nil, fmt.Errorf("upstreamattest: tinfoil device_evidence: %w", err)
+	}
+	cmSum, deSum := sha256.Sum256(cm), sha256.Sum256(de)
+	h := sha256.New()
+	h.Write([]byte(tinfoilReportDataV1))
+	h.Write(nonce)
+	h.Write(cmSum[:])
+	h.Write(deSum[:])
+	want := append(h.Sum(nil), make([]byte, 32)...)
+
+	report, err := base64.StdEncoding.DecodeString(doc.CPUEvidence.ReportBase64)
+	if err != nil {
+		return nil, fmt.Errorf("upstreamattest: tinfoil cpu report: %w", err)
+	}
+	return &tinfoilBinding{report: report, want: want, cm: cm, cmSum: cmSum}, nil
 }
 
 // checkTinfoilSNP is the offline half of the SEV-SNP check, and returns the

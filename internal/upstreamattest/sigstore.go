@@ -63,8 +63,12 @@ var (
 	oidFulcioIssuerV1 = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 1}
 	oidFulcioIssuerV2 = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 8}
 
-	oidFulcioSourceRepoURI = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 12}
-	oidFulcioSourceRepoRef = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 14}
+	oidFulcioRunnerEnvironment = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 11}
+	oidFulcioSourceRepoURI     = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 12}
+	oidFulcioSourceRepoDigest  = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 13}
+	oidFulcioSourceRepoRef     = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 14}
+	oidFulcioSourceRepoID      = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 15}
+	oidFulcioSourceRepoOwnerID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 17}
 )
 
 // rekorOriginPrefix is the checkpoint origin's fixed part. The suffix is the
@@ -184,13 +188,26 @@ type sigstoreBundle struct {
 		Certificate struct {
 			RawBytes []byte `json:"rawBytes"`
 		} `json:"certificate"`
-		TlogEntries []sigstoreTlogEntry `json:"tlogEntries"`
+		// PublicKey and TimestampVerificationData appear only on the
+		// registry's bundles (registry.go): a bare-key signature names
+		// its key by hint, and a certified one carries a TSA timestamp
+		// in place of v1's signed entry time.
+		PublicKey struct {
+			Hint string `json:"hint"`
+		} `json:"publicKey"`
+		TlogEntries               []sigstoreTlogEntry `json:"tlogEntries"`
+		TimestampVerificationData struct {
+			RFC3161Timestamps []struct {
+				SignedTimestamp []byte `json:"signedTimestamp"`
+			} `json:"rfc3161Timestamps"`
+		} `json:"timestampVerificationData"`
 	} `json:"verificationMaterial"`
 	DSSEEnvelope struct {
 		Payload     []byte `json:"payload"`
 		PayloadType string `json:"payloadType"`
 		Signatures  []struct {
-			Sig []byte `json:"sig"`
+			Sig   []byte `json:"sig"`
+			KeyID string `json:"keyid"`
 		} `json:"signatures"`
 	} `json:"dsseEnvelope"`
 }
@@ -241,6 +258,7 @@ type rekorDSSEBody struct {
 type inTotoStatement struct {
 	Type    string `json:"_type"`
 	Subject []struct {
+		Name   string            `json:"name"`
 		Digest map[string]string `json:"digest"`
 	} `json:"subject"`
 	PredicateType string          `json:"predicateType"`
@@ -251,6 +269,18 @@ type inTotoStatement struct {
 type sigstoreSigner struct {
 	Repo string
 	Tag  string
+
+	// The rest are optional pins, each checked when set.
+	//
+	// Workflow names the one workflow file that may sign. RepoID and
+	// OwnerID are GitHub's numeric ids for the repository and its owner,
+	// which survive a rename and do not carry over to a repository
+	// re-created under a deleted one's name. Commit is the source commit
+	// the run built.
+	Workflow string
+	RepoID   string
+	OwnerID  string
+	Commit   string
 }
 
 // workflowSAN matches the identity Fulcio issues to a GitHub Actions run:
@@ -259,8 +289,12 @@ type sigstoreSigner struct {
 // "signed by this release": the same repository's workflow on any branch would
 // otherwise pass.
 func (s sigstoreSigner) workflowSAN() *regexp.Regexp {
+	file := `[^@/]+\.ya?ml`
+	if s.Workflow != "" {
+		file = regexp.QuoteMeta(s.Workflow)
+	}
 	return regexp.MustCompile("^" + regexp.QuoteMeta("https://github.com/"+s.Repo+"/.github/workflows/") +
-		`[^@/]+\.ya?ml@` + regexp.QuoteMeta("refs/tags/"+s.Tag) + "$")
+		file + "@" + regexp.QuoteMeta("refs/tags/"+s.Tag) + "$")
 }
 
 // verifySigstoreStatement checks a bundle and returns the in-toto statement it
@@ -283,6 +317,20 @@ func (s sigstoreSigner) workflowSAN() *regexp.Regexp {
 // hash as the envelope. Otherwise an entry logged for one statement would
 // vouch for another.
 func verifySigstoreStatement(trust *sigstoreTrust, bundleJSON []byte, signer sigstoreSigner, digestHex string) (*inTotoStatement, error) {
+	st, err := verifySigstoreBundle(trust, bundleJSON, signer)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkStatementSubject(st, digestHex); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// verifySigstoreBundle is verifySigstoreStatement without the subject check,
+// for a statement that names several artifacts and is held to one of them by
+// name (checkNamedSubject).
+func verifySigstoreBundle(trust *sigstoreTrust, bundleJSON []byte, signer sigstoreSigner) (*inTotoStatement, error) {
 	var b sigstoreBundle
 	if err := json.Unmarshal(bundleJSON, &b); err != nil {
 		return nil, fmt.Errorf("sigstore: decode bundle: %w", err)
@@ -356,10 +404,27 @@ func verifySigstoreStatement(trust *sigstoreTrust, bundleJSON []byte, signer sig
 	if st.Type != inTotoStatementV1 {
 		return nil, fmt.Errorf("sigstore: statement type %q, want %q", st.Type, inTotoStatementV1)
 	}
-	if err := checkStatementSubject(&st, digestHex); err != nil {
-		return nil, err
-	}
 	return &st, nil
+}
+
+// checkNamedSubject requires exactly one subject called name, and that it
+// carry digestHex. A second subject under the same name is refused rather
+// than resolved, since either could be the one meant.
+func checkNamedSubject(st *inTotoStatement, name, digestHex string) error {
+	found := 0
+	for _, s := range st.Subject {
+		if s.Name != name {
+			continue
+		}
+		found++
+		if digestHex == "" || !strings.EqualFold(s.Digest["sha256"], digestHex) {
+			return fmt.Errorf("sigstore: statement's %q is not digest %q", name, digestHex)
+		}
+	}
+	if found != 1 {
+		return fmt.Errorf("sigstore: statement names %q %d times, want once", name, found)
+	}
+	return nil
 }
 
 // checkStatementSubject requires exactly one subject, named by the sha256 the
@@ -420,7 +485,17 @@ func checkWorkflowIdentity(leaf *x509.Certificate, signer sigstoreSigner) error 
 	}{
 		{oidFulcioSourceRepoURI, "source repository", "https://github.com/" + signer.Repo},
 		{oidFulcioSourceRepoRef, "source repository ref", "refs/tags/" + signer.Tag},
+		{oidFulcioSourceRepoDigest, "source commit", signer.Commit},
+		{oidFulcioSourceRepoID, "source repository id", signer.RepoID},
+		{oidFulcioSourceRepoOwnerID, "source repository owner id", signer.OwnerID},
+		// The runner comes from the OIDC token, so a workflow moved onto a
+		// self-hosted runner, whose host its operator controls and can
+		// inject into the build on, cannot claim GitHub's.
+		{oidFulcioRunnerEnvironment, "runner environment", "github-hosted"},
 	} {
+		if want.value == "" {
+			continue // an optional pin the caller did not set
+		}
 		got, err := fulcioStringExtension(leaf, want.oid)
 		if err != nil {
 			return fmt.Errorf("sigstore: %s: %w", want.name, err)
