@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hpke"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -24,6 +25,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TxnLab/zs-node/internal/upstreamattest/ehbp"
 )
 
 // at walks a decoded JSON value by object keys and array indexes.
@@ -404,6 +407,78 @@ func TestAppraiseTinfoilReplica_Refusals(t *testing.T) {
 				t.Fatalf("refused for another reason: %v (want %q)", err, tc.want)
 			}
 		})
+	}
+}
+
+// crypto_material is bound by report_data, so a tampered key never reaches
+// the parser through a document (the next test pins that); these are the
+// shapes a genuine one could still take.
+func TestTinfoilHPKEKey(t *testing.T) {
+	const (
+		x25519 = "https://tinfoil.sh/key/x25519-hpke/v1"
+		hybrid = "https://tinfoil.sh/key/mlkem768-x25519-hpke/v1"
+	)
+	key := strings.Repeat("ab", 32)
+	sk, err := hpke.MLKEM768X25519().GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqKey := hex.EncodeToString(sk.PublicKey().Bytes())
+	item := func(id, format, data string) string {
+		return `{"id":"` + id + `","format":"` + format + `","data":"` + data + `"}`
+	}
+	cm := func(items ...string) []byte {
+		return []byte(`{"format":"https://tinfoil.sh/crypto-material/v1","items":[` + strings.Join(items, ",") + `]}`)
+	}
+	tls := item("tls", "https://tinfoil.sh/key/spki-fp-sha256/v1", strings.Repeat("cd", 32))
+	for name, tc := range map[string]struct {
+		cm      []byte
+		kem     uint16
+		wantHex string
+	}{
+		"X25519 alone":                 {cm(tls, item("hpke", x25519, key)), ehbp.KEMX25519, key},
+		"hpke-pq over hpke":            {cm(tls, item("hpke", x25519, key), item("hpke-pq", hybrid, pqKey)), ehbp.KEMMLKEM768X25519, pqKey},
+		"hpke-pq listed first":         {cm(item("hpke-pq", hybrid, pqKey), item("hpke", x25519, key)), ehbp.KEMMLKEM768X25519, pqKey},
+		"a hybrid key under hpke":      {cm(item("hpke", hybrid, pqKey)), ehbp.KEMMLKEM768X25519, pqKey},
+		"hpke-pq with no X25519 entry": {cm(item("hpke-pq", hybrid, pqKey)), ehbp.KEMMLKEM768X25519, pqKey},
+	} {
+		got, err := tinfoilHPKEKey(tc.cm)
+		if err != nil || got.KEM() != tc.kem || hex.EncodeToString(got.Bytes()) != tc.wantHex {
+			t.Errorf("%s: = %v, %v", name, got, err)
+		}
+	}
+	for name, c := range map[string][]byte{
+		"no HPKE key":            cm(tls),
+		"two HPKE keys":          cm(item("hpke", x25519, key), item("hpke", x25519, strings.Repeat("ef", 32))),
+		"two hpke-pq keys":       cm(item("hpke-pq", hybrid, pqKey), item("hpke-pq", hybrid, pqKey)),
+		"an X25519 hpke-pq":      cm(item("hpke", x25519, key), item("hpke-pq", x25519, key)),
+		"a bad hpke beside pq":   cm(item("hpke", x25519, key[:62]), item("hpke-pq", hybrid, pqKey)),
+		"an unknown format":      cm(item("hpke", "https://tinfoil.sh/key/p256-hpke/v1", key)),
+		"a short key":            cm(item("hpke", x25519, key[:62])),
+		"not hex":                cm(item("hpke", x25519, strings.Repeat("zz", 32))),
+		"X25519 bytes as hybrid": cm(item("hpke", hybrid, key)),
+		"hybrid bytes as X25519": cm(item("hpke", x25519, pqKey)),
+	} {
+		if _, err := tinfoilHPKEKey(c); err == nil {
+			t.Errorf("%s: admitted", name)
+		}
+	}
+}
+
+// The replica path binds crypto_material as the router path does: a swapped
+// HPKE key fails report_data before it is read.
+func TestAppraiseTinfoilReplica_SwappedHPKEKeyIsRefused(t *testing.T) {
+	doc := loadTinfoilDoc(t, replicaTDXGLM)
+	editSection(t, &doc.CryptoMaterial, func(m map[string]any) {
+		for _, it := range m["items"].([]any) {
+			if it := it.(map[string]any); it["id"] == "hpke" {
+				it["data"] = strings.Repeat("ab", 32)
+			}
+		}
+	})
+	_, err := AppraiseTinfoilReplica(t.Context(), doc, doc.Challenge.Nonce, glmProject, replicaPolicy(glmProject), registryFixtureNow)
+	if err == nil || !strings.Contains(err.Error(), "does not commit to our nonce") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

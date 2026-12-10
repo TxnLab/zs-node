@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/TxnLab/zerosignal/go/attest"
+
+	"github.com/TxnLab/zs-node/internal/upstreamattest/ehbp"
 )
 
 // Verdict is one completed appraisal of an upstream enclave.
@@ -55,6 +57,11 @@ type Verdict struct {
 	// pass without one, and the type gives a caller no way to see the
 	// first without the second.
 	CarveOuts []string
+
+	// HPKEKey is the key a Tinfoil replica's prompts are sealed to (EHBP),
+	// read from the crypto_material its report_data commits to. Set only by
+	// AppraiseTinfoilReplica.
+	HPKEKey *ehbp.PublicKey
 
 	// RepoCommit and ImageDigest are recorded for redeploy detection.
 	// ImageDigest is empty on every Phala deployment measured.

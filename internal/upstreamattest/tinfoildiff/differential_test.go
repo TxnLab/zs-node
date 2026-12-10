@@ -36,6 +36,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -108,6 +109,9 @@ type theirResult struct {
 	ConfigDigest string `json:"config_digest"`
 	ConfigName   string `json:"config_name"`
 	TLSKeyFP     string `json:"tls_key_fp"`
+	HPKEKey      string `json:"hpke_key"`
+	HPKEFormat   string `json:"hpke_format"`
+	HPKEPQKey    string `json:"hpke_pq_key"`
 	Measurement  string `json:"measurement"`
 	RuntimeRepo  string `json:"runtime_repo"`
 	RuntimeTag   string `json:"runtime_tag"`
@@ -205,6 +209,18 @@ func TestDifferential_RegistryReplicas(t *testing.T) {
 			}
 			if !strings.EqualFold(th.TLSKeyFP, ours.SPKI) {
 				t.Errorf("TLS key: ours %s, theirs %s", ours.SPKI, th.TLSKeyFP)
+			}
+			// The key EHBP seals prompts to, as tinfoil-go's transport picks
+			// it: the hybrid hpke-pq key when there is one, else hpke.
+			wantKey, wantKEM := th.HPKEPQKey, uint16(0x647a)
+			if wantKey == "" {
+				wantKey, wantKEM = th.HPKEKey, map[string]uint16{
+					"https://tinfoil.sh/key/x25519-hpke/v1":          0x0020,
+					"https://tinfoil.sh/key/mlkem768-x25519-hpke/v1": 0x647a,
+				}[th.HPKEFormat]
+			}
+			if ours.HPKEKey == nil || !strings.EqualFold(wantKey, hex.EncodeToString(ours.HPKEKey.Bytes())) || ours.HPKEKey.KEM() != wantKEM {
+				t.Errorf("HPKE key: ours %v, theirs %s / pq %s (%s)", ours.HPKEKey, th.HPKEKey, th.HPKEPQKey, th.HPKEFormat)
 			}
 			if !strings.Contains(strings.ToLower(th.Measurement), ours.Measurements["mrtd"]) {
 				t.Errorf("MRTD: ours %s not in theirs %s", ours.Measurements["mrtd"], th.Measurement)
