@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -557,6 +558,12 @@ func TestTinfoilGatewayGate_AfterBootNothingLeft(t *testing.T) {
 }
 
 func TestTinfoilGatewayGate_BoundsTheReplicasAppraisedPerModel(t *testing.T) {
+	// The gateway serves a model only at the replica it picks, so the bound
+	// must sit above every model's replica count: 35 for gemma4-31b on
+	// 2026-12-10, whose traffic all went to the last in sorted order.
+	if gatewayMaxReplicasPerModel < 35 {
+		t.Fatalf("gatewayMaxReplicasPerModel = %d, below the 35 replicas gemma4-31b had", gatewayMaxReplicasPerModel)
+	}
 	f, _, c := newFakeGateway(t)
 	var hosts []string
 	for i := range gatewayMaxReplicasPerModel + 3 {
@@ -570,6 +577,21 @@ func TestTinfoilGatewayGate_BoundsTheReplicasAppraisedPerModel(t *testing.T) {
 	}
 	if len(v.Enclaves) != gatewayMaxReplicasPerModel || len(f.docFetches) != gatewayMaxReplicasPerModel {
 		t.Fatalf("admitted %d and fetched %d, want %d of each", len(v.Enclaves), len(f.docFetches), gatewayMaxReplicasPerModel)
+	}
+}
+
+func TestGatewayReplicaSample(t *testing.T) {
+	var hosts []string
+	for i := range gatewayMaxReplicasPerModel + 1 {
+		hosts = append(hosts, fmt.Sprintf("h%03d.example", gatewayMaxReplicasPerModel-i))
+	}
+	sample, bad := GatewayReplicaSample(hosts)
+	if len(sample) != gatewayMaxReplicasPerModel || sample[0] != "h000.example" || len(bad) != 0 {
+		t.Fatalf("%d hosts sampled from %d (first %q), bad %v", len(sample), len(hosts), sample[0], bad)
+	}
+	sample, bad = GatewayReplicaSample([]string{"b.example", "a.example", "b.example", "not a host", "a.example"})
+	if !slices.Equal(sample, []string{"a.example", "b.example"}) || !slices.Equal(bad, []string{"not a host"}) {
+		t.Fatalf("sample %v, bad %v: want each host once, sorted, and the malformed one reported", sample, bad)
 	}
 }
 

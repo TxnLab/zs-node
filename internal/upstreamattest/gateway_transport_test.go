@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -221,6 +222,58 @@ func TestGatewayTransport_AStreamCutBeforeDoneIsAnError(t *testing.T) {
 	}
 }
 
+// vLLM ends a Responses stream at its terminal event and sends no [DONE].
+func TestGatewayTransport_AResponsesStreamEndsAtItsTerminalEvent(t *testing.T) {
+	created := "event: response.created\ndata: {\"type\":\"response.created\"}\n\n"
+	big := strings.Repeat("x", 4*sseDoneMaxLine)
+	for _, tc := range []struct {
+		name   string
+		path   string
+		chunks []string
+		ok     bool
+	}{
+		{"completed", "/responses", []string{created, "event: response.completed\ndata: {\"r\":\"" + big + "\"}\n\n"}, true},
+		{"incomplete", "/responses", []string{created, "event: response.incomplete\ndata: {}\n\n"}, true},
+		{"failed", "/responses", []string{created, "event: response.failed\ndata: {}\n\n"}, true},
+		{"error", "/responses", []string{"event: error\ndata: {}\n\n"}, true},
+		{"[DONE] still ends one", "/responses", []string{created, "data: [DONE]\n\n"}, true},
+		{"split across frames, CRLF", "/responses", []string{created, "event: response.comp", "leted\r\ndata: {}\r\n\r\n"}, true},
+		{"cut before the blank line", "/responses", []string{created, "event: response.completed\ndata: {}\n"}, false},
+		{"cut between data lines", "/responses", []string{created, "event: response.completed\ndata: {\"a\":\ndata: 1}"}, false},
+		{"data over two lines", "/responses", []string{created, "event: response.completed\ndata: {\"a\":\ndata: 1}\n\n"}, true},
+		{"cut inside the terminal data", "/responses", []string{created, "event: response.completed\ndata: {\"r\":\"" + big}, false},
+		{"cut before the terminal data", "/responses", []string{created, "event: response.completed\n"}, false},
+		{"a terminal event with no data", "/responses", []string{created, "event: response.completed\n\n"}, false},
+		{"cut after a delta", "/responses", []string{created, "event: response.output_text.delta\ndata: {}\n\n"}, false},
+		{"terminal name in a data line", "/responses", []string{created, "data: event: response.completed\n\n"}, false},
+		{"terminal name padded past the cap", "/responses", []string{"event: response.completed" + strings.Repeat(" ", sseDoneMaxLine) + "\ndata: {}\n\n"}, false},
+		{"a later event replaces the terminal one", "/responses", []string{"event: response.completed\nevent: response.output_text.delta\ndata: {}\n\n"}, false},
+		{"chat takes no terminal event", "/chat/completions", []string{"event: response.completed\ndata: {}\n\n"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newGatewayRig(t)
+			var chunks [][]byte
+			for _, c := range tc.chunks {
+				chunks = append(chunks, []byte(c))
+			}
+			r.f.infer = func(w http.ResponseWriter, _ *http.Request, _ string, x *ehbptest.Exchange) {
+				x.Reply(w, http.StatusOK, "text/event-stream", chunks...)
+			}
+			resp, err := r.post(t, tc.path, map[string]any{"model": "glm-5-3", "stream": true, "input": "x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := io.ReadAll(resp.Body)
+			if tc.ok != (err == nil) || (!tc.ok && !errors.Is(err, ErrUpstreamTruncated)) {
+				t.Fatalf("read err = %v, want ok=%v", err, tc.ok)
+			}
+			if want := strings.Join(tc.chunks, ""); tc.ok && string(out) != want {
+				t.Fatalf("body = %q, want %q", out, want)
+			}
+		})
+	}
+}
+
 // The format is the request's: Content-Type rides outside the seal, so a
 // relabelled response must fail the check rather than skip it.
 func TestGatewayTransport_AJSONBodyMustBeWhole(t *testing.T) {
@@ -285,36 +338,30 @@ func TestGatewayTransport_FollowsARerouteOnlyToAnAdmittedReplica(t *testing.T) {
 		t.Fatalf("relayed = %+v, want one reroute to the other replica", r.f.relayed)
 	}
 
-	// Naming the replica just tried is no reroute: refused at once, not
-	// resent to the same host.
-	r = newGatewayRig(t)
-	once := false
-	r.f.plain = func(_ *http.Request, host string) (int, http.Header, string) {
-		if !once {
-			once = true
-			return http.StatusPreconditionFailed, http.Header{"X-Tinfoil-Seal": {host}}, ""
-		}
-		return 0, nil, ""
-	}
-	if _, err := r.post(t, "/chat/completions", chat("glm-5-3", "s", "x")); err == nil || len(r.f.relayed) != 1 {
-		t.Fatalf("err = %v after %d sends, want a refusal after one", err, len(r.f.relayed))
-	}
-
-	for _, target := range []string{"evil.tinfoil.example", "inf9.tinfoil.example"} {
+	// Naming the replica just tried, one outside the set, or one admitted
+	// for another model is refused at once, named, and nothing is sealed for
+	// it.
+	for _, target := range []string{"", "evil.tinfoil.example", "inf9.tinfoil.example"} {
 		r := newGatewayRig(t)
-		r.f.plain = func(*http.Request, string) (int, http.Header, string) {
-			return http.StatusPreconditionFailed, http.Header{"X-Tinfoil-Seal": {target}}, ""
+		named := ""
+		r.f.plain = func(_ *http.Request, host string) (int, http.Header, string) {
+			named = target
+			if named == "" {
+				named = host
+			}
+			return http.StatusPreconditionFailed, http.Header{"X-Tinfoil-Seal": {named}}, ""
 		}
 		_, err := r.post(t, "/chat/completions", chat("glm-5-3", "s", "x"))
-		if err == nil || !strings.Contains(err.Error(), target) {
-			t.Fatalf("a reroute to %s was followed: %v", target, err)
+		if err == nil || !strings.Contains(err.Error(), named) {
+			t.Fatalf("a reroute to %q: %v", named, err)
 		}
 		if len(r.f.relayed) != 1 {
-			t.Fatalf("sent %d times", len(r.f.relayed))
+			t.Fatalf("a reroute to %q: sent %d times, want 1", named, len(r.f.relayed))
 		}
 	}
 
-	// A gateway that keeps rerouting gets a bounded number of tries.
+	// A gateway bouncing between two admitted replicas is refused at the
+	// first revisit, not resealed for until the reroute budget runs out.
 	r = newGatewayRig(t)
 	r.f.plain = func(_ *http.Request, host string) (int, http.Header, string) {
 		other := "inf1.tinfoil.example"
@@ -322,6 +369,35 @@ func TestGatewayTransport_FollowsARerouteOnlyToAnAdmittedReplica(t *testing.T) {
 			other = "inf2.tinfoil.example"
 		}
 		return http.StatusPreconditionFailed, http.Header{"X-Tinfoil-Seal": {other}}, ""
+	}
+	if _, err := r.post(t, "/chat/completions", chat("glm-5-3", "s", "x")); err == nil || len(r.f.relayed) != 2 {
+		t.Fatalf("err = %v after %d sends, want a refusal after 2", err, len(r.f.relayed))
+	}
+
+	// A gateway that keeps rerouting to admitted replicas gets a bounded
+	// number of tries, however many replicas are left.
+	f, srv, c := newFakeGateway(t)
+	var hosts []string
+	for i := range gatewayMaxReroutes + 3 {
+		hosts = append(hosts, fmt.Sprintf("inf%d.tinfoil.example", 10+i))
+	}
+	f.add(t, "glm-5-3", "tinfoil-inference/glm-5-3", hosts...)
+	g, _ := newGatewayGate(c, f, []string{"tinfoil-inference/glm-5-3"}, "glm-5-3")
+	v, err := g.Run(t.Context(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = &gatewayRig{f: f, url: srv.URL + "/v1", tr: NewGatewayTransport(NewLease(g, v, time.Hour, nil), srv.Client().Transport)}
+	seen := map[string]bool{}
+	r.f.plain = func(_ *http.Request, host string) (int, http.Header, string) {
+		seen[host] = true
+		for _, h := range hosts {
+			if !seen[h] {
+				return http.StatusPreconditionFailed, http.Header{"X-Tinfoil-Seal": {h}}, ""
+			}
+		}
+		t.Fatal("ran out of hosts")
+		return 0, nil, ""
 	}
 	if _, err := r.post(t, "/chat/completions", chat("glm-5-3", "s", "x")); err == nil {
 		t.Fatal("an endless reroute succeeded")
@@ -401,6 +477,61 @@ func TestGatewayTransport_AKeyConfigRefusalTriesAnotherReplicaOnce(t *testing.T)
 	if len(r.f.relayed) != 2 {
 		t.Fatalf("sent %d times, want 2", len(r.f.relayed))
 	}
+	// After a reroute, the key retry goes to a replica not yet tried, never
+	// back to the one that just rerouted.
+	f, srv, c := newFakeGateway(t)
+	f.add(t, "glm-5-3", "tinfoil-inference/glm-5-3", "inf1.tinfoil.example", "inf2.tinfoil.example", "inf3.tinfoil.example")
+	g, _ := newGatewayGate(c, f, []string{"tinfoil-inference/glm-5-3"}, "glm-5-3")
+	v, err := g.Run(t.Context(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = &gatewayRig{f: f, url: srv.URL + "/v1", tr: NewGatewayTransport(NewLease(g, v, time.Hour, nil), srv.Client().Transport)}
+	var sent []string
+	r.f.plain = func(req *http.Request, host string) (int, http.Header, string) {
+		sent = append(sent, host)
+		switch len(sent) {
+		case 1:
+			other := "inf1.tinfoil.example"
+			if host == other {
+				other = "inf2.tinfoil.example"
+			}
+			return http.StatusPreconditionFailed, http.Header{"X-Tinfoil-Seal": {other}}, ""
+		case 2:
+			return keyConfig(req, host)
+		}
+		return 0, nil, ""
+	}
+	resp, err = r.post(t, "/chat/completions", chat("glm-5-3", "s", "x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	if len(sent) != 3 || sent[2] == sent[0] || sent[2] == sent[1] {
+		t.Fatalf("sent to %v, want three distinct replicas", sent)
+	}
+
+	// The replica the key retry went to counts as tried: a 412 naming the
+	// first replica, or itself, is not followed back.
+	for _, back := range []string{"first", "self"} {
+		r = newGatewayRig(t)
+		var hosts []string
+		r.f.plain = func(req *http.Request, host string) (int, http.Header, string) {
+			hosts = append(hosts, host)
+			if len(hosts) == 1 {
+				return keyConfig(req, host)
+			}
+			to := hosts[0]
+			if back == "self" {
+				to = host
+			}
+			return http.StatusPreconditionFailed, http.Header{"X-Tinfoil-Seal": {to}}, ""
+		}
+		if _, err := r.post(t, "/chat/completions", chat("glm-5-3", "s", "x")); err == nil || len(hosts) != 2 {
+			t.Fatalf("412 back to %s after a key retry: err = %v after %d sends, want a refusal after 2", back, err, len(hosts))
+		}
+	}
+
 	// A model with one replica has nowhere else to go.
 	r = newGatewayRig(t)
 	r.f.plain = keyConfig

@@ -68,7 +68,8 @@ func setUpUpstreamAttestation(
 
 	bootCtx, cancel := context.WithTimeout(ctx, upstreamgate.BootBudget)
 	defer cancel()
-	v, err := gate.Run(bootCtx, time.Now())
+	start := time.Now()
+	v, err := gate.Run(bootCtx, start)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +80,7 @@ func setUpUpstreamAttestation(
 	case config.TEEUpstreamProtocolTinfoilGatewayV1:
 		// No pin: the gateway is no enclave. Each prompt is sealed to an
 		// admitted enclave's key instead, by the transport.
-		return bootedTinfoilGateway(cfg, client, lease, v, log), nil
+		return bootedTinfoilGateway(cfg, client, lease, v, time.Since(start), log), nil
 	case config.TEEUpstreamProtocolTinfoilV3:
 		out = bootedTinfoil(cfg, client, lease, v, log)
 	default:
@@ -157,10 +158,14 @@ func newTinfoilUpstreamAttestation(client *upstreamattest.Client, lease *upstrea
 
 // bootedTinfoilGateway is the tinfoil-gateway/v1 half of
 // setUpUpstreamAttestation after the appraisal.
-func bootedTinfoilGateway(cfg *config.Config, client *upstreamattest.Client, lease *upstreamattest.Lease, v *upstreamattest.Verdict, log *slog.Logger) *upstreamAttestation {
+func bootedTinfoilGateway(cfg *config.Config, client *upstreamattest.Client, lease *upstreamattest.Lease, v *upstreamattest.Verdict, took time.Duration, log *slog.Logger) *upstreamAttestation {
+	// took against the budget is the headroom the appraisal of every replica
+	// has; a refresh runs the same appraisal under the lease's own timeout.
 	log.Info("tinfoil gateway enclaves appraised",
 		slog.String("base_url", cfg.LLM.OpenAI.BaseURL),
 		slog.Int("enclaves", len(v.Enclaves)),
+		slog.Duration("took", took),
+		slog.Duration("budget", upstreamgate.BootBudget),
 		slog.String("releases", v.RepoCommit),
 		slog.String("keyset_digest", v.KeysetDigest),
 		slog.Time("lease_expires_at", v.NotAfter),

@@ -50,13 +50,18 @@ type GatewayEnclave struct {
 	AppraisedAt  time.Time
 }
 
-// gatewayMaxReplicasPerModel bounds the appraisals per model per refresh.
-// Each one reads the vendor's collateral, and a model needs one replica to
-// serve; the rest are spares and cache affinity.
-const gatewayMaxReplicasPerModel = 8
+// gatewayMaxReplicasPerModel bounds the appraisals per model per refresh,
+// each of which reads the vendor's collateral. It is set above every
+// model's replica count rather than at what a model needs to serve, because
+// the gateway picks the replica: it answers a request sealed for any other
+// with a 412 naming its choice and takes it nowhere else, and the node seals
+// only for a replica it appraised. On 2026-12-10 it sent every gemma4-31b
+// conversation to one of 35 replicas, the last in sorted order. The bound
+// only stops a catalog from growing a refresh without end.
+const gatewayMaxReplicasPerModel = 64
 
 // gatewayAppraisalConcurrency bounds the appraisals in flight at once.
-const gatewayAppraisalConcurrency = 4
+const gatewayAppraisalConcurrency = 8
 
 // gatewayHostForm is a lowercase DNS name with no port. A host is sent to the
 // gateway in a header and published in the evidence, so anything else is
@@ -141,14 +146,10 @@ func (g *TinfoilGatewayGate) Run(ctx context.Context, now time.Time) (*Verdict, 
 			continue
 		}
 		project[m] = e.Project
-		for _, h := range slices.Compact(slices.Sorted(slices.Values(e.Hosts))) {
-			if !gatewayHostForm.MatchString(h) {
-				reasons[m] = append(reasons[m], fmt.Sprintf("the catalog lists a host %q that is not a DNS name", h))
-				continue
-			}
-			if len(perModel[m]) < gatewayMaxReplicasPerModel {
-				perModel[m] = append(perModel[m], h)
-			}
+		var bad []string
+		perModel[m], bad = GatewayReplicaSample(e.Hosts)
+		for _, h := range bad {
+			reasons[m] = append(reasons[m], fmt.Sprintf("the catalog lists a host %q that is not a DNS name", h))
 		}
 	}
 	jobs := interleaveReplicas(models, perModel)
@@ -242,6 +243,24 @@ func (g *TinfoilGatewayGate) Run(ctx context.Context, now time.Time) (*Verdict, 
 	}
 	g.admitted, g.booted = next, true
 	return v, nil
+}
+
+// GatewayReplicaSample is which of a model's catalog hosts the gate
+// appraises: the DNS names among them, sorted and deduplicated, up to
+// gatewayMaxReplicasPerModel. bad are the hosts that are not DNS names.
+// zs-node init asks the same hosts which platform they run on, so the model
+// it offers is one boot can admit.
+func GatewayReplicaSample(hosts []string) (sample, bad []string) {
+	for _, h := range slices.Compact(slices.Sorted(slices.Values(hosts))) {
+		if !gatewayHostForm.MatchString(h) {
+			bad = append(bad, h)
+			continue
+		}
+		if len(sample) < gatewayMaxReplicasPerModel {
+			sample = append(sample, h)
+		}
+	}
+	return sample, bad
 }
 
 // interleaveReplicas orders the appraisals round-robin across models, so a

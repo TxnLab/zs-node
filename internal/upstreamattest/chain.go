@@ -72,9 +72,12 @@ var chainHTTPClient = &http.Client{
 // constraint we do not have and closes that.
 //
 // There is no cache and no stale-serve tier, unlike the proxy's copy: this
-// runs once at boot and once per refresh_interval against ONE quote, not
-// per-operator per-cycle across a fleet. The refresh cadence is itself the
-// retry.
+// runs once at boot and once per refresh_interval, per quote appraised. That
+// is one quote for a router, and every admitted replica's under
+// tinfoil-gateway/v1 (44 on 2026-12-10, appraised in 3.8 s at
+// gatewayAppraisalConcurrency). A cache keyed by FMSPC is the change to make
+// if that count outgrows the refresh timeout. The refresh cadence is itself
+// the retry.
 // It takes NO context of its own: the appraisal's context is passed per call,
 // so the boot budget, the refresher's per-cycle timeout and SIGTERM all reach
 // the Intel fetch. Capturing one at construction — which is what this used to
