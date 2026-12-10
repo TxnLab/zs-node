@@ -63,6 +63,11 @@ type Verdict struct {
 	// AppraiseTinfoilReplica.
 	HPKEKey *ehbp.PublicKey
 
+	// Enclaves are the model enclaves a tinfoil-gateway/v1 appraisal
+	// admitted, sorted by model then host. Set only by TinfoilGatewayGate,
+	// whose KeysetDigest is derived from them.
+	Enclaves []GatewayEnclave
+
 	// RepoCommit and ImageDigest are recorded for redeploy detection.
 	// ImageDigest is empty on every Phala deployment measured.
 	RepoCommit  string

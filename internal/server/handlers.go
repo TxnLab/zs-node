@@ -1515,6 +1515,12 @@ func (s *Server) advertisedModels(ctx context.Context) []inject.OperatorDetailsM
 	}
 
 	for id := range seen {
+		if !s.upstreamServes(discovered, id) {
+			delete(seen, id)
+		}
+	}
+
+	for id := range seen {
 		e := inject.OperatorDetailsModel{ID: id, Retention: s.resolveRetention(id)}
 		if d, ok := discovered[id]; ok {
 			e.ContextWindow = d.ContextWindow
@@ -1822,6 +1828,23 @@ func (s *Server) passesProvenanceGate(cfg *config.HayaiConfig, discovered map[st
 		return true
 	}
 	_, ok := provenance.Gate(id, s.resolveModelSource(cfg, discovered, id))
+	return ok
+}
+
+// upstreamServes is false for a text model the upstream's discovery leaves
+// out, when that discovery is the node's own appraisal rather than the
+// upstream's word (config.Config.TextDiscoveryIsAuthoritative). Elsewhere a
+// declared model is offered whatever the upstream lists, since many upstreams
+// list incompletely; here a model missing from discovery has no appraised
+// enclave, and every request for it would be refused.
+func (s *Server) upstreamServes(discovered map[string]llm.DiscoveredModel, id string) bool {
+	if !s.cfg.TextDiscoveryIsAuthoritative() {
+		return true
+	}
+	if m, ok := s.cfg.Zs.Models[id]; ok && m.Image != nil {
+		return true
+	}
+	_, ok := discovered[id]
 	return ok
 }
 

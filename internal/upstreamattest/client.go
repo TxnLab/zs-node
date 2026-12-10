@@ -421,8 +421,11 @@ func (c *Client) getJSONWith(ctx context.Context, hc *http.Client, fullURL, path
 	if resp.StatusCode != http.StatusOK {
 		// 5xx is the gateway having a bad minute; 4xx is the gateway
 		// answering, and answering that the document we admitted it
-		// under is not there.
-		if resp.StatusCode >= 500 {
+		// under is not there. Except 408 and 429, which say only that
+		// it would not answer now: a gateway relaying a document per
+		// replica rate-limits a refresh's burst, and a rate limit is no
+		// evidence against what it relays.
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout {
 			return fmt.Errorf("%w: GET %s: status %d", ErrUpstreamUnreachable, path, resp.StatusCode)
 		}
 		return fmt.Errorf("upstreamattest: GET %s: status %d", path, resp.StatusCode)

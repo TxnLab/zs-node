@@ -60,6 +60,12 @@ const (
 	tdxBodyMRConfigID = 184
 )
 
+// ErrTinfoilPlatformUnsupported is a replica on hardware this build cannot
+// appraise. It is a refusal like any other, but the gateway gate reports it
+// apart: a model whose every replica runs there has nothing wrong with it that
+// an operator can fix.
+var ErrTinfoilPlatformUnsupported = errors.New("upstreamattest: unsupported platform")
+
 // AppraiseTinfoilReplica checks a registry enclave's document fetched with
 // nonceHex: its hardware, its runtime and platform releases, and a registry
 // endorsement of its config under project, which must be one of
@@ -180,9 +186,9 @@ func appraiseRegistry(ctx context.Context, doc *TinfoilDocument, b *tinfoilBindi
 	case tinfoilSNPReport:
 		turin := len(b.report) > snpCPUIDFamilyOff && b.report[snpCPUIDFamilyOff] == snpFamilyTurin
 		if turin {
-			return nil, errors.New("upstreamattest: tinfoil enclave runs on AMD Turin, which this build's SEV-SNP verifier cannot check yet")
+			return nil, fmt.Errorf("%w: tinfoil enclave runs on AMD Turin, which this build's SEV-SNP verifier cannot check yet", ErrTinfoilPlatformUnsupported)
 		}
-		return nil, errors.New("upstreamattest: tinfoil registry enclave on SEV-SNP, which this build does not appraise yet")
+		return nil, fmt.Errorf("%w: tinfoil registry enclave on SEV-SNP, which this build does not appraise yet", ErrTinfoilPlatformUnsupported)
 	default:
 		return nil, fmt.Errorf("upstreamattest: tinfoil cpu evidence format %q", doc.CPUEvidence.Format)
 	}

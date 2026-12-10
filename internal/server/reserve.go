@@ -1437,6 +1437,12 @@ func usdRateToMicroUSDCPer1M(usdPer1M float64) (uint64, error) {
 func (s *Server) resolveReservePricing(ctx context.Context, model string) (config.ResolvedPricing, bool) {
 	cfg := &s.cfg.Zs
 	if _, listed := cfg.Models[model]; listed {
+		if s.cfg.TextDiscoveryIsAuthoritative() {
+			discovered, _ := s.upstreamDiscovered(ctx)
+			if !s.upstreamServes(discovered, model) {
+				return config.ResolvedPricing{}, false
+			}
+		}
 		// The discovery read is the health monitor's snapshot in production,
 		// not an upstream call; it is needed because a runner-reported source
 		// can both rescue a sourceless id and outrank an inferred one

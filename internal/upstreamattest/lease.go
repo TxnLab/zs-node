@@ -170,7 +170,14 @@ func (l *Lease) Verdict() (*Verdict, error) {
 // default this is 2h, so roughly eight consecutive failed refreshes are ridden
 // out before the node stops claiming the tier.
 func (l *Lease) maxStaleness() time.Duration {
-	return l.interval * leaseStaleMultiplier
+	return LeaseStaleAfter(l.interval)
+}
+
+// LeaseStaleAfter is the staleness bound a lease refreshed every interval
+// holds a verdict to. A gate that keeps part of its verdict across refreshes
+// holds that part to the same bound.
+func LeaseStaleAfter(interval time.Duration) time.Duration {
+	return interval * leaseStaleMultiplier
 }
 
 // Start begins the refresh loop. Idempotent.

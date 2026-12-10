@@ -137,6 +137,14 @@ const (
 	// its V3 attestation document (upstreamattest.AppraiseTinfoil). V2 binds
 	// no nonce and is not accepted.
 	TEEUpstreamProtocolTinfoilV3 = "tinfoil/v3"
+
+	// TEEUpstreamProtocolTinfoilGatewayV1 is Tinfoil's inference gateway,
+	// with the node appraising each model enclave behind it
+	// (upstreamattest.TinfoilGatewayGate) and sealing every prompt to the
+	// key that enclave attests, so the gateway relays ciphertext. base_url
+	// is the gateway's API root, and the declared model ids are its
+	// catalog's names.
+	TEEUpstreamProtocolTinfoilGatewayV1 = "tinfoil-gateway/v1"
 )
 
 // defaultUpstreamAttestationRefresh bounds how long a verified upstream
@@ -237,7 +245,7 @@ type TEEConfig struct {
 //     that reaches it.
 type TEEUpstreamAttestationConfig struct {
 	// Protocol selects the verifier class. "" disables the whole block;
-	// "aci/1" and "tinfoil/v3" are implemented.
+	// "aci/1", "tinfoil/v3" and "tinfoil-gateway/v1" are implemented.
 	//
 	// Named for the protocol rather than the vendor deliberately. Phala
 	// runs one deployment of ACI/1 under three hostnames, and the
@@ -5781,13 +5789,13 @@ func validateUpstreamAttestation(cfg *Config) error {
 		if err := validateACIUpstream(cfg, ua); err != nil {
 			return err
 		}
-	case TEEUpstreamProtocolTinfoilV3:
+	case TEEUpstreamProtocolTinfoilV3, TEEUpstreamProtocolTinfoilGatewayV1:
 		if err := validateTinfoilUpstream(ua); err != nil {
 			return err
 		}
 	default:
-		return fmt.Errorf("tee.upstream_attestation.protocol %q is not supported (%q or %q)",
-			ua.Protocol, TEEUpstreamProtocolACI1, TEEUpstreamProtocolTinfoilV3)
+		return fmt.Errorf("tee.upstream_attestation.protocol %q is not supported (%q, %q or %q)",
+			ua.Protocol, TEEUpstreamProtocolACI1, TEEUpstreamProtocolTinfoilV3, TEEUpstreamProtocolTinfoilGatewayV1)
 	}
 
 	if ua.RefreshInterval < 0 {
@@ -5804,12 +5812,16 @@ var tinfoilRepoName = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
 
 func validateTinfoilUpstream(ua TEEUpstreamAttestationConfig) error {
 	if len(ua.RequireUpstreamProviders) > 0 {
-		return fmt.Errorf("tee.upstream_attestation.require_upstream_providers is an %q field and tinfoil/v3 ignores it; use require_model_repos", TEEUpstreamProtocolACI1)
+		return fmt.Errorf("tee.upstream_attestation.require_upstream_providers is an %q field and %s ignores it; use require_model_repos", TEEUpstreamProtocolACI1, ua.Protocol)
 	}
 	if len(ua.AllowRootBackdoorEnv) > 0 {
-		return fmt.Errorf("tee.upstream_attestation.allow_root_backdoor_env names dstack root-shell channels, which a Tinfoil router does not have; tinfoil/v3 ignores it")
+		return fmt.Errorf("tee.upstream_attestation.allow_root_backdoor_env names dstack root-shell channels, which a Tinfoil enclave does not have; %s ignores it", ua.Protocol)
 	}
 	if len(ua.RequireModelRepos) == 0 {
+		if ua.Protocol == TEEUpstreamProtocolTinfoilGatewayV1 {
+			return fmt.Errorf("tee.upstream_attestation requires a non-empty require_model_repos under %s: it names the config-registry projects (for example %q) a model enclave must run before a prompt is sealed to it",
+				ua.Protocol, "tinfoil-inference/gpt-oss-120b")
+		}
 		return fmt.Errorf("tee.upstream_attestation requires a non-empty require_model_repos under tinfoil/v3: appraising the router does not establish which model enclave it forwards to. List the config-registry projects (for example %q), or the repository for a model whose map entry names no project, whose enclaves may serve this node's models",
 			"tinfoil-inference/gpt-oss-120b")
 	}

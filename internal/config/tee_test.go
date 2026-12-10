@@ -1544,6 +1544,39 @@ func TestValidateTEE_TinfoilUpstreamAdmitsANonZDRUpstream(t *testing.T) {
 	}
 }
 
+// The gateway takes the router's fields and the same widening, with its own
+// message for the one field it cannot do without.
+func TestValidateTEE_TinfoilGatewayUpstream(t *testing.T) {
+	gw := func() *Config {
+		c := tinfoilCfg()
+		c.LLM.OpenAI.BaseURL = "https://inference-gateway.tinfoil.sh/v1"
+		c.TEE.UpstreamAttestation.Protocol = TEEUpstreamProtocolTinfoilGatewayV1
+		c.TEE.UpstreamAttestation.RequireModelRepos = []string{"tinfoil-inference/gpt-oss-120b"}
+		return c
+	}
+	if err := validateTEE(gw()); err != nil {
+		t.Fatalf("an appraised gateway was refused: %v", err)
+	}
+	if p := gw().TEEPosture(); !p.UpstreamAttested || !inject.NamedUpstreamAdmissible(p, true) {
+		t.Errorf("the gateway's posture is not admissible: %+v", p)
+	}
+	c := gw()
+	c.TEE.UpstreamAttestation.RequireModelRepos = nil
+	if err := validateTEE(c); err == nil || !strings.Contains(err.Error(), TEEUpstreamProtocolTinfoilGatewayV1) {
+		t.Fatalf("err = %v, want the gateway's own refusal of an empty require_model_repos", err)
+	}
+	c = gw()
+	c.TEE.UpstreamAttestation.RequireUpstreamProviders = []string{"phala"}
+	if err := validateTEE(c); err == nil || !strings.Contains(err.Error(), TEEUpstreamProtocolTinfoilGatewayV1+" ignores it") {
+		t.Fatalf("err = %v", err)
+	}
+	c = gw()
+	c.TEE.UpstreamAttestation.Protocol = "tinfoil-gateway/v2"
+	if err := validateUpstreamAttestation(c); err == nil || !strings.Contains(err.Error(), TEEUpstreamProtocolTinfoilGatewayV1) {
+		t.Fatalf("err = %v, want it to list the supported protocols", err)
+	}
+}
+
 // Each protocol refuses the other's fields: a field the verifier ignores would
 // read as a constraint to anyone checking this node's measured config.
 func TestValidateTEE_UpstreamAttestationRefusesTheOtherProtocolsFields(t *testing.T) {

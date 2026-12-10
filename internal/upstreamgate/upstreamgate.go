@@ -36,7 +36,7 @@ func New(cfg *config.Config, apiKey string) (upstreamattest.Appraiser, *upstream
 	// boundary assertion, so a protocol added to config without a verifier
 	// fails loudly instead of silently disabling the gate.
 	switch ua.Protocol {
-	case config.TEEUpstreamProtocolACI1, config.TEEUpstreamProtocolTinfoilV3:
+	case config.TEEUpstreamProtocolACI1, config.TEEUpstreamProtocolTinfoilV3, config.TEEUpstreamProtocolTinfoilGatewayV1:
 	default:
 		return nil, nil, fmt.Errorf("upstream attestation protocol %q has no verifier in this build", ua.Protocol)
 	}
@@ -44,6 +44,21 @@ func New(cfg *config.Config, apiKey string) (upstreamattest.Appraiser, *upstream
 	client, err := upstreamattest.NewClient(cfg.LLM.OpenAI.BaseURL, apiKey)
 	if err != nil {
 		return nil, nil, err
+	}
+	if ua.Protocol == config.TEEUpstreamProtocolTinfoilGatewayV1 {
+		return &upstreamattest.TinfoilGatewayGate{
+			Client: client,
+			Policy: upstreamattest.TinfoilPolicy{
+				ModelRepos: ua.RequireModelRepos,
+				// Replicas run on TDX or SEV-SNP. The SNP verifier is
+				// wired for when Turin is supported; until then
+				// AppraiseTinfoilReplica refuses SNP replicas itself.
+				VerifySNP: upstreamattest.NewSNPVerifier(),
+				VerifyTDX: upstreamattest.NewChainVerifier(),
+			},
+			DeclaredModels: cfg.Zs.TextModelIDs(),
+			KeepFor:        upstreamattest.LeaseStaleAfter(ua.ResolvedRefreshInterval()),
+		}, client, nil
 	}
 	if ua.Protocol == config.TEEUpstreamProtocolTinfoilV3 {
 		return &upstreamattest.TinfoilGate{
