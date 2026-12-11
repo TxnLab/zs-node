@@ -79,6 +79,10 @@ func TestNew_TinfoilGateway(t *testing.T) {
 	if tg.Policy.VerifyTDX == nil {
 		t.Error("no TDX verifier, so a replica's hardware evidence goes unchecked")
 	}
+	// Without it every Turin replica is refused: fail closed, and silent.
+	if tg.Policy.VerifyTurin == nil {
+		t.Error("no Turin verifier, so every AMD replica is refused")
+	}
 	if !slices.Equal(tg.DeclaredModels, []string{"gpt-oss-120b"}) {
 		t.Errorf("DeclaredModels = %v", tg.DeclaredModels)
 	}

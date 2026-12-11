@@ -59,15 +59,15 @@ func stubGateway(t *testing.T, listErr error) *[]string {
 			"amd-only":         {Project: "tinfoil-inference/amd-only", Hosts: []string{"amd.example"}, Context: 8192},
 		}, nil
 	}
-	tinfoilPlatformFetcher = func(_ context.Context, base, host string) (string, error) {
+	tinfoilPlatformFetcher = func(_ context.Context, base, host string) (error, error) {
 		record("platform " + host)
 		if base != fakeGateway {
-			return "", errors.New("not the gateway")
+			return nil, errors.New("not the gateway")
 		}
 		if host == "amd.example" {
-			return "https://tinfoil.sh/format/sev-snp-report/v1", nil
+			return errBelowFloor, nil
 		}
-		return upstreamattest.TinfoilTDXQuoteFormat, nil
+		return nil, nil
 	}
 	tinfoilListFetcher = func(context.Context) (map[string]tinfoilListedModel, error) {
 		record("list")
@@ -239,7 +239,7 @@ func TestInit_GatewayBareHostGetsV1(t *testing.T) {
 		return prev(ctx, strings.TrimRight(base, "/")+"/v1")
 	}
 	prevP := tinfoilPlatformFetcher
-	tinfoilPlatformFetcher = func(ctx context.Context, base, host string) (string, error) {
+	tinfoilPlatformFetcher = func(ctx context.Context, base, host string) (error, error) {
 		if base != fakeGateway {
 			t.Errorf("platform asked of %s, not the corrected base", base)
 		}
@@ -295,11 +295,11 @@ func TestGatewayReport(t *testing.T) {
 	configs := func(_ context.Context, e upstreamattest.TinfoilRouterEntry) ([]byte, error) {
 		return []byte(`{"models":[{"name":"x","repo":"org/x"}]}`), nil
 	}
-	platforms := func(_ context.Context, _, host string) (string, error) {
+	platforms := func(_ context.Context, _, host string) (error, error) {
 		if strings.HasPrefix(host, "amd") {
-			return "https://tinfoil.sh/format/sev-snp-report/v1", nil
+			return errBelowFloor, nil
 		}
-		return upstreamattest.TinfoilTDXQuoteFormat, nil
+		return nil, nil
 	}
 	lookups := func(listed map[string]tinfoilListedModel, listErr error) gatewayLookups {
 		return gatewayLookups{listed: listed, listErr: listErr, config: configs, platform: platforms}
@@ -358,7 +358,7 @@ func TestGatewayReport(t *testing.T) {
 	t.Run("a --models id the list types otherwise is refused", func(t *testing.T) {
 		refused(t, []string{"other"}, lookups(map[string]tinfoilListedModel{"other": {Type: "audio"}}, nil), `type "audio"`)
 	})
-	t.Run("a model served only from AMD is left out", func(t *testing.T) {
+	t.Run("a model with no appraisable replica is left out", func(t *testing.T) {
 		got, missing := ids(t, nil, map[string]tinfoilListedModel{
 			"chat": {Type: "chat"}, "other": {Type: "chat"}, "amd": {Type: "chat"},
 		}, nil)
@@ -366,12 +366,12 @@ func TestGatewayReport(t *testing.T) {
 			t.Errorf("models %v, responses missing %v", got, missing)
 		}
 	})
-	t.Run("a --models id served only from AMD is refused", func(t *testing.T) {
-		refused(t, []string{"amd"}, lookups(allChat, nil), "AMD")
+	t.Run("a --models id with no appraisable replica is refused", func(t *testing.T) {
+		refused(t, []string{"amd"}, lookups(allChat, nil), "firmware at the node's floor")
 	})
-	t.Run("one Intel replica among AMD ones is enough", func(t *testing.T) {
+	t.Run("one appraisable replica among refused ones is enough", func(t *testing.T) {
 		c := maps.Clone(catalog)
-		c["amd"] = gatewayCatalogEntry{Project: "tinfoil-inference/amd", Hosts: []string{"amd1.example", "intel.example"}}
+		c["amd"] = gatewayCatalogEntry{Project: "tinfoil-inference/amd", Hosts: []string{"amd1.example", "turin7.example"}}
 		rep, err := gatewayReport(t.Context(), p, fakeGateway, c, lookups(allChat, nil), []string{"amd"}, nil)
 		if err != nil || len(rep.Models) != 1 {
 			t.Fatalf("models %v, err %v", rep, err)
@@ -379,7 +379,7 @@ func TestGatewayReport(t *testing.T) {
 	})
 	t.Run("an unanswered platform keeps the model for boot to judge", func(t *testing.T) {
 		lk := lookups(allChat, nil)
-		lk.platform = func(context.Context, string, string) (string, error) { return "", errors.New("down") }
+		lk.platform = func(context.Context, string, string) (error, error) { return nil, errors.New("down") }
 		if got, _ := report(t, nil, nil, lk); !slices.Equal(got, []string{"amd", "chat", "other"}) {
 			t.Errorf("models %v", got)
 		}
@@ -432,11 +432,11 @@ func TestGatewayReport_AsksTheGatesSample(t *testing.T) {
 		config: func(context.Context, upstreamattest.TinfoilRouterEntry) ([]byte, error) {
 			return nil, errors.New("none")
 		},
-		platform: func(_ context.Context, _, host string) (string, error) {
+		platform: func(_ context.Context, _, host string) (error, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			asked = append(asked, host)
-			return "https://tinfoil.sh/format/sev-snp-report/v1", nil
+			return errBelowFloor, nil
 		},
 	}
 	p := newPrompter(strings.NewReader(""), &bytes.Buffer{}, true, true)
@@ -449,34 +449,62 @@ func TestGatewayReport_AsksTheGatesSample(t *testing.T) {
 	}
 }
 
-func TestHasIntelReplica(t *testing.T) {
+// Real relayed documents, read the way init reads them: the TDX and the
+// SNP-7 Turin hosts pass, the SNP-5 one is refused, and a body that is not a
+// document is a fetch failure, not a refusal.
+func TestEnclavePlatformRefusal(t *testing.T) {
+	td := filepath.Join("..", "upstreamattest", "testdata")
+	for file, refused := range map[string]bool{
+		"tinfoil_replica_tdx_glm-5-3_2026-12-10.json":           false,
+		"tinfoil_replica_snp_turin7_gemma4-31b_2026-12-10.json": false,
+		"tinfoil_replica_snp_turin_glm-5-3_2026-12-10.json":     true,
+	} {
+		body, err := os.ReadFile(filepath.Join(td, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		refusal, err := enclavePlatformRefusal(body)
+		if err != nil || (refusal != nil) != refused || (refused && !errors.Is(refusal, upstreamattest.ErrTinfoilPlatformUnsupported)) {
+			t.Errorf("%s: refusal %v, err %v", file, refusal, err)
+		}
+	}
+	if refusal, err := enclavePlatformRefusal([]byte("<html>")); err == nil || refusal != nil {
+		t.Errorf("not a document: refusal %v, err %v", refusal, err)
+	}
+}
+
+// errBelowFloor stands in for a replica whose platform the node refuses, a
+// Turin host below the firmware floor.
+var errBelowFloor = fmt.Errorf("%w: SNP 5", upstreamattest.ErrTinfoilPlatformUnsupported)
+
+func TestHasAppraisableReplica(t *testing.T) {
 	var asked []string
-	fetch := func(_ context.Context, _, host string) (string, error) {
+	fetch := func(_ context.Context, _, host string) (error, error) {
 		asked = append(asked, host)
 		switch {
 		case strings.HasPrefix(host, "down"):
-			return "", errors.New("down")
-		case strings.HasPrefix(host, "tdx"):
-			return upstreamattest.TinfoilTDXQuoteFormat, nil
+			return nil, errors.New("down")
+		case strings.HasPrefix(host, "ok"):
+			return nil, nil
 		}
-		return "https://tinfoil.sh/format/sev-snp-report/v1", nil
+		return errBelowFloor, nil
 	}
 	for _, tc := range []struct {
-		hosts           []string
-		intel, answered bool
-		asks            int
+		hosts        []string
+		ok, answered bool
+		asks         int
 	}{
-		{[]string{"snp1", "tdx1", "tdx2"}, true, true, 2},
-		{[]string{"snp1", "snp2"}, false, true, 2},
-		{[]string{"down1", "snp1"}, false, false, 2},
-		{[]string{"down1", "tdx1"}, true, true, 2},
+		{[]string{"old1", "ok1", "ok2"}, true, true, 2},
+		{[]string{"old1", "old2"}, false, true, 2},
+		{[]string{"down1", "old1"}, false, false, 2},
+		{[]string{"down1", "ok1"}, true, true, 2},
 		{nil, false, true, 0},
 	} {
 		asked = nil
-		intel, answered := hasIntelReplica(t.Context(), fetch, fakeGateway, tc.hosts)
-		if intel != tc.intel || answered != tc.answered || len(asked) != tc.asks {
-			t.Errorf("%v: intel %v answered %v after %d asks, want %v %v %d",
-				tc.hosts, intel, answered, len(asked), tc.intel, tc.answered, tc.asks)
+		ok, answered := hasAppraisableReplica(t.Context(), fetch, fakeGateway, tc.hosts)
+		if ok != tc.ok || answered != tc.answered || len(asked) != tc.asks {
+			t.Errorf("%v: ok %v answered %v after %d asks, want %v %v %d",
+				tc.hosts, ok, answered, len(asked), tc.ok, tc.answered, tc.asks)
 		}
 	}
 }

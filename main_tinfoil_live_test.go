@@ -226,9 +226,10 @@ func checkPerPayerCache(t *testing.T, p llm.Provider) {
 	}
 }
 
-// liveGatewayModels are the gateway's chat models with a TDX replica, and
-// their config-registry projects. inkling-2-small runs on Turin alone, which
-// the node does not appraise yet, so a node declaring it would not boot.
+// liveGatewayModels are the gateway's chat models with a replica the node
+// admits, and their config-registry projects. inkling-2-small runs on one
+// Turin host at SNP 5 (2026-12-10), below the floor, so a node declaring it
+// would not boot.
 var liveGatewayModels = map[string]string{
 	"deepseek-v4-1-flash": "tinfoil-inference/deepseek-v4-1-flash",
 	"glm-5-3":             "tinfoil-inference/glm-5-3",

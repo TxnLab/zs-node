@@ -309,8 +309,8 @@ func TestMain(m *testing.M) {
 	tinfoilGatewayFetcher = func(context.Context, string) (map[string]gatewayCatalogEntry, error) {
 		return nil, errors.New("not a gateway")
 	}
-	tinfoilPlatformFetcher = func(context.Context, string, string) (string, error) {
-		return "", errors.New("no platform lookups in tests")
+	tinfoilPlatformFetcher = func(context.Context, string, string) (error, error) {
+		return nil, errors.New("no platform lookups in tests")
 	}
 	os.Exit(m.Run())
 }

@@ -624,14 +624,6 @@ func TestSNPGetter_RefusesABodyPastTheCap(t *testing.T) {
 	}
 }
 
-// SNP report offsets the tests edit (SNP firmware ABI, ATTESTATION_REPORT).
-const (
-	snpPlatformInfoOff   = 0x40
-	snpCPUIDSteppingOff  = 0x18A
-	snpCommittedBuildOff = 0x1EC
-	snpLaunchTCBOff      = 0x1F0
-)
-
 // go-sev-guest reaches the CRL through a context-free call, so only the
 // getter's own context lets the boot budget or SIGTERM stop the fetch.
 func TestVerifySNP_TheCallersContextReachesTheCRLFetch(t *testing.T) {

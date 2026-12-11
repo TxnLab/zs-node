@@ -46,9 +46,10 @@ type snpCPU struct{ family, model, stepping byte }
 // name SNP 0x1D and SB-3059 names 0x1E; the router reported 0x1B, so either
 // would refuse it today.
 //
-// A CPU with no entry is refused by name, as Turin is, rather than admitted
-// with no floor. A Turin entry needs more than a row: go-sev-guest v0.15.0
-// decomposes every TCB in the Milan/Genoa byte layout, and Turin's differs.
+// A CPU with no entry is refused by name rather than admitted with no floor.
+// Turin has no row here: go-sev-guest v0.15.0 decomposes every TCB in the
+// Milan/Genoa byte layout, so Turin has its own verifier and floor
+// (snp_turin.go).
 var snpMinimumTCB = map[snpCPU]sevkds.TCBParts{
 	{family: 0x19, model: 0x11, stepping: 1}: {BlSpl: 10, TeeSpl: 0, SnpSpl: 0x1B, UcodeSpl: 0x56}, // Genoa B1
 }
@@ -57,6 +58,11 @@ var snpMinimumTCB = map[snpCPU]sevkds.TCBParts{
 // firmware found no aliased DRAM addresses since reset. Without it a host can
 // remap memory under a guest (BadRAM, AMD-SB-3015), and no TCB value says so.
 const snpAliasCheckCompleteBit = 5
+
+// snpIOMMUWriteSafeBit is PLATFORM_INFO's IOMMU_WRITE_SAFE (SNP ABI 1.59): the
+// platform has the hardware fix for CVE-2023-20585, so the IOMMU cannot be
+// made to write guest memory. Turin sets it; Genoa predates it.
+const snpIOMMUWriteSafeBit = 6
 
 // ErrSNPCollateralUnavailable is ErrChainUnavailable's AMD twin: the CRL could
 // not be fetched from AMD, so no verdict was reached. The lease keeps a

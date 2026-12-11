@@ -50,11 +50,10 @@ func New(cfg *config.Config, apiKey string) (upstreamattest.Appraiser, *upstream
 			Client: client,
 			Policy: upstreamattest.TinfoilPolicy{
 				ModelRepos: ua.RequireModelRepos,
-				// Replicas run on TDX or SEV-SNP. The SNP verifier is
-				// wired for when Turin is supported; until then
-				// AppraiseTinfoilReplica refuses SNP replicas itself.
-				VerifySNP: upstreamattest.NewSNPVerifier(),
-				VerifyTDX: upstreamattest.NewChainVerifier(),
+				// Replicas run on Intel TDX or AMD Turin. Turin has its own
+				// verifier because go-sev-guest cannot read its VCEK.
+				VerifyTurin: upstreamattest.NewTurinVerifier(),
+				VerifyTDX:   upstreamattest.NewChainVerifier(),
 			},
 			DeclaredModels: cfg.Zs.TextModelIDs(),
 			KeepFor:        upstreamattest.LeaseStaleAfter(ua.ResolvedRefreshInterval()),
