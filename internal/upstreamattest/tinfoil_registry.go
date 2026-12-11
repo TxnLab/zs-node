@@ -184,11 +184,24 @@ func appraiseRegistry(ctx context.Context, doc *TinfoilDocument, b *tinfoilBindi
 			return pol.VerifyTDX(ctx, b.report)
 		}
 	case tinfoilSNPReport:
-		turin := len(b.report) > snpCPUIDFamilyOff && b.report[snpCPUIDFamilyOff] == snpFamilyTurin
-		if turin {
-			return nil, fmt.Errorf("%w: tinfoil enclave runs on AMD Turin, which this build's SEV-SNP verifier cannot check yet", ErrTinfoilPlatformUnsupported)
+		if len(b.report) <= snpCPUIDFamilyOff || b.report[snpCPUIDFamilyOff] != snpFamilyTurin {
+			// Genoa and Milan registry enclaves have not been seen, and their
+			// TCB layout is go-sev-guest's, not checkTurinFirmware's.
+			return nil, fmt.Errorf("%w: tinfoil registry enclave on SEV-SNP but not AMD Turin, which this build does not appraise", ErrTinfoilPlatformUnsupported)
 		}
-		return nil, fmt.Errorf("%w: tinfoil registry enclave on SEV-SNP, which this build does not appraise yet", ErrTinfoilPlatformUnsupported)
+		class, e, err := checkRegistrySNP(doc, b, manifest, platform, rc.Digest)
+		if err != nil {
+			return nil, err
+		}
+		measurements["snp_measurement"] = manifest.IGVM.SNPLaunch.Measurement
+		measurements["host_data"] = hex.EncodeToString(rc.Digest[:])
+		measurements["machine_class"] = class
+		vendorCheck = func() error {
+			if pol.VerifyTurin == nil {
+				return errors.New("upstreamattest: no AMD Turin verifier configured")
+			}
+			return pol.VerifyTurin(ctx, b.report, e, now)
+		}
 	default:
 		return nil, fmt.Errorf("upstreamattest: tinfoil cpu evidence format %q", doc.CPUEvidence.Format)
 	}
@@ -280,6 +293,118 @@ func checkRegistryTDX(b *tinfoilBinding, m *runtimeManifest, platform *platformP
 		return "", errors.New("upstreamattest: tinfoil TDX MRCONFIGID is not the endorsed config's digest")
 	}
 	return class, nil
+}
+
+// SEV-SNP guest policy bits (SEV-SNP ABI 56860, Table 9) beyond those named
+// in tinfoil.go. Bits 0-15 are the ABI version; bit 17 is reserved, set.
+const (
+	snpPolicySMTBit          = 16
+	snpPolicyReservedBit     = 17
+	snpPolicySingleSocketBit = 20
+)
+
+// checkRegistrySNP holds a Turin report to the runtime's launch measurement,
+// the config's digest in HOST_DATA, and its machine class's policy, all
+// offline. It returns the machine class and the endorsement the vendor check
+// (TinfoilPolicy.VerifyTurin) runs over.
+func checkRegistrySNP(doc *TinfoilDocument, b *tinfoilBinding, m *runtimeManifest, platform *platformPolicies, cfgDigest [sha256.Size]byte) (string, SNPEndorsement, error) {
+	var none SNPEndorsement
+	r, err := parseTurinReport(b.report)
+	if err != nil {
+		return "", none, err
+	}
+	if !bytes.Equal(r.reportData, b.want) {
+		return "", none, errors.New("upstreamattest: tinfoil SNP REPORT_DATA does not commit to our nonce and the document's sections")
+	}
+	if hex.EncodeToString(r.measurement) != m.IGVM.SNPLaunch.Measurement {
+		return "", none, fmt.Errorf("upstreamattest: tinfoil SNP MEASUREMENT is not %s's launch measurement", m.Version)
+	}
+	// HOST_DATA is the config binding on SEV-SNP, as MRCONFIGID is on TDX:
+	// the host writes it at launch and the guest cannot change it.
+	if !bytes.Equal(r.hostData, cfgDigest[:]) {
+		return "", none, errors.New("upstreamattest: tinfoil SNP HOST_DATA is not the endorsed config's digest")
+	}
+	pol, class, err := platform.snpPolicyFor(r.chipID)
+	if err != nil {
+		return "", none, fmt.Errorf("upstreamattest: tinfoil %w", err)
+	}
+	if err := checkTurinGuest(r, pol, class); err != nil {
+		return "", none, err
+	}
+	if err := checkTurinFirmware(r, pol.MinimumTCB.turin(), pol.MinimumLaunchTCB.turin()); err != nil {
+		return "", none, err
+	}
+	e, err := snpEndorsementFrom(doc)
+	if err != nil {
+		return "", none, err
+	}
+	return class, e, nil
+}
+
+// checkTurinGuest holds the report's guest and platform fields to the
+// machine class's policy. Debug and a migration agent are refused whatever
+// the policy says, as are a missing alias check and IOMMU write safety: a
+// policy is Tinfoil's to write, and these are the node's own floor.
+func checkTurinGuest(r *turinReport, pol *snpPlatformPolicy, class string) error {
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("upstreamattest: tinfoil SNP report fails machine class %s: "+format, append([]any{class}, args...)...)
+	}
+	// Every guest policy bit above the ABI version is as the policy says,
+	// except that debug and a migration agent are refused whatever it says:
+	// either lets code outside the measurement read guest memory. Bit 17 is
+	// reserved and reads 1.
+	gp := pol.GuestPolicy
+	var want uint64
+	if gp.SMT {
+		want |= 1 << snpPolicySMTBit
+	}
+	if gp.SingleSocket {
+		want |= 1 << snpPolicySingleSocketBit
+	}
+	if got := r.policy >> 16 &^ (1 << (snpPolicyReservedBit - 16)); got != want>>16 {
+		return fail("guest policy %#x is not the policy's (smt %v, single socket %v, no debug, no migration agent, nothing else)",
+			r.policy, gp.SMT, gp.SingleSocket)
+	}
+	abiMinor, abiMajor := uint8(r.policy), uint8(r.policy>>8)
+	if abiMajor < pol.abiMajor || (abiMajor == pol.abiMajor && abiMinor < pol.abiMinor) {
+		return fail("guest ABI %d.%d is below %s", abiMajor, abiMinor, pol.MinimumABIVersion)
+	}
+	if r.platformInfo != pol.platformInfoBits() {
+		return fail("PLATFORM_INFO %#x is not the policy's %#x", r.platformInfo, pol.platformInfoBits())
+	}
+	// The node's own floor beside the policy's: the host has finished its
+	// memory alias check since reset (BadRAM, AMD-SB-3015), and has the
+	// hardware fix for IOMMU writes to guest memory (CVE-2023-20585).
+	if r.platformInfo>>snpAliasCheckCompleteBit&1 == 0 || r.platformInfo>>snpIOMMUWriteSafeBit&1 == 0 {
+		return fail("PLATFORM_INFO %#x lacks the memory alias check or IOMMU write safety", r.platformInfo)
+	}
+	// Version and build are separate floors, as go-sev-guest (whose fork
+	// Tinfoil's own verifier is) applies them: a build number is not ordered
+	// within its version.
+	build, minor, major := r.currentVer[0], r.currentVer[1], r.currentVer[2]
+	if major < pol.apiMajor || (major == pol.apiMajor && minor < pol.apiMinor) || build < pol.MinimumBuild {
+		return fail("firmware %d.%d build %d is below %s build %d", major, minor, build, pol.MinimumAPIVersion, pol.MinimumBuild)
+	}
+	if r.vmpl != pol.VMPL {
+		return fail("VMPL %d, want %d", r.vmpl, pol.VMPL)
+	}
+	if r.guestSVN < pol.MinimumGuestSVN {
+		return fail("guest SVN %d is below %d", r.guestSVN, pol.MinimumGuestSVN)
+	}
+	if !bytes.Equal(r.imageID, pol.imageID) || !bytes.Equal(r.familyID, pol.familyID) {
+		return fail("IMAGE_ID or FAMILY_ID is not the policy's")
+	}
+	// No ID block and no author key: the measurement is the whole identity,
+	// and the report must be signed by the chip's VCEK (signing key 0) with
+	// its chip key unmasked.
+	if r.keyFlags != 0 || !allZero(r.idKeyDigest) || !allZero(r.authorKeyDigest) {
+		return fail("the report names an ID block, an author key, a masked chip key or a non-VCEK signing key")
+	}
+	if r.launchMit&pol.MinimumLaunchMitigationVector != pol.MinimumLaunchMitigationVector ||
+		r.currentMit&pol.MinimumCurrentMitigationVector != pol.MinimumCurrentMitigationVector {
+		return fail("mitigation vectors launch %#x, current %#x lack the policy's", r.launchMit, r.currentMit)
+	}
+	return nil
 }
 
 // validateTDXQuote parses and validates a quote that has not yet been

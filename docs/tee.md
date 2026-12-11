@@ -1911,24 +1911,39 @@ What the node checks at boot and at every `refresh_interval`:
   a request only at the enclave it picks, so the node checks all of them, not
   a sample. The gateway relays the enclave's
   attestation for a fresh nonce of the node's. The node checks:
-  - the hardware: an Intel TDX quote, chained to Intel through Intel's PCS at
-    an up-to-date TCB, not a debug guest, with RTMR0–3 zero and no owner
-    fields;
+  - the hardware, Intel or AMD:
+    - on Intel TDX, a quote chained to Intel through Intel's PCS at an
+      up-to-date TCB, not a debug guest, with RTMR0–3 zero and no owner
+      fields;
+    - on AMD SEV-SNP (Turin C1, EPYC 9005; other Turin parts, Turin Dense
+      included, are refused until a release pins a floor for them), a
+      report signed by the chip's key,
+      which chains to AMD's Turin root that this release pins, and checked
+      against AMD's revocation list. The guest must not permit debug or a
+      migration agent, and the host must report its memory alias check
+      complete and IOMMU write safety. Its firmware, and the firmware it was
+      launched on, must be at or above this release's floor (SNP 7 and
+      microcode 0x75, AMD-SB-3038 and AMD-SB-3055) or Tinfoil's, whichever is
+      higher, and must not be provisional. Turin hosts on older firmware are
+      refused;
   - the enclave's config: endorsed by Tinfoil's config registry under the
     registry key this release pins, logged in Rekor, timestamped, and approved
-    within the last seven days. Its hash must equal the quote's MRCONFIGID,
-    and its project must be in `require_model_repos`;
+    within the last seven days. Its hash must equal the quote's MRCONFIGID on
+    Intel, or the report's HOST_DATA on AMD, and its project must be in
+    `require_model_repos`;
   - the runtime image: the measurement must equal the one a Sigstore-signed
     release of Tinfoil's `cvmimage` predicts, at the version the config names;
-  - the platform: Tinfoil's signed platform endorsement for that machine;
+  - the platform: Tinfoil's signed platform endorsement for that machine, and
+    on AMD the guest and firmware settings it names for the machine's class;
   - each container the config runs: its image digest must carry a signed
     build provenance from the repository and commit the config names;
   - the key it publishes for sealing prompts (HPKE), which the quote commits
     to. An enclave publishing none is refused.
-- **AMD enclaves are refused.** Every AMD (SEV-SNP) enclave Tinfoil runs today
-  is Turin, which this release does not yet appraise, so a model's prompts go
-  only to its Intel enclaves. A model served only on Turin, such as
-  `inkling-2-small`, cannot be declared: boot refuses it.
+- **AMD enclaves below the firmware floor are refused**, so a model's prompts
+  go only to its Intel enclaves and its up-to-date AMD ones. On 2026-12-10
+  some of Tinfoil's Turin hosts ran SNP 5, among them the only one serving
+  `inkling-2-small`, which therefore cannot be declared until Tinfoil updates
+  it: boot refuses it. `zs-node init` leaves out such a model.
 
 Boot needs at least one admitted enclave for every model you declare, and
 refuses otherwise, naming the model. After boot a model whose enclaves all
@@ -1956,8 +1971,9 @@ to its key, and reads the reply only once it decrypts:
 - When the gateway asks for the request to be sealed for another enclave
   (412), which it does whenever the node's choice is not its own, the node
   follows only to an enclave it admitted for the model, at most three times.
-  It never seals for an enclave it did not check, so a request the gateway
-  routes to an AMD enclave fails, at zero cost. The gateway tends to route all
+  It never seals for an enclave it did not admit, so a request the gateway
+  routes to a refused enclave (an AMD host below the floor) fails, at zero
+  cost. The gateway tends to route all
   of a model's requests to one enclave, so for such a model every request
   fails, and boot does not notice: send each declared model a real request
   after deploying.

@@ -343,6 +343,64 @@ func TestTDXPolicyFor_Validation(t *testing.T) {
 	})
 }
 
+func TestSNPPolicyFor_Validation(t *testing.T) {
+	// amd-turin-prod-tsme in platform-v0.1.20, as published.
+	const endorsed = `{"minimum_build":0,"minimum_api_version":"1.58","minimum_abi_version":"1.51","minimum_guest_svn":0,
+		"minimum_tcb":{"fmc_spl":1,"bl_spl":1,"tee_spl":1,"snp_spl":4,"ucode_spl":82},
+		"minimum_launch_tcb":{"fmc_spl":1,"bl_spl":1,"tee_spl":1,"snp_spl":4,"ucode_spl":82},
+		"guest_policy":{"debug":false,"smt":true,"migrate_ma":false,"single_socket":false},
+		"platform_info":{"smt_enabled":false,"tsme_enabled":true,"ecc_enabled":true,"rapl_disabled":false,
+			"ciphertext_hiding_dram":false,"alias_check_complete":true,"iommu_write_safe":true},
+		"permit_provisional_firmware":false,"vmpl":0,"image_id":"00000000000000000000000000000000",
+		"family_id":"00000000000000000000000000000000","minimum_launch_mitigation_vector":0,"minimum_current_mitigation_vector":0}`
+	chip := make([]byte, 64)
+	chip[0] = 0xbe
+	policies := func(platform, snp string) *platformPolicies {
+		p := &platformPolicies{Machines: map[string]string{hex.EncodeToString(chip): "c"}, Policies: map[string]struct {
+			Platform string             `json:"platform"`
+			TDX      *tdxPlatformPolicy `json:"tdx"`
+			SEVSNP   json.RawMessage    `json:"sev_snp"`
+		}{}}
+		p.Policies["c"] = struct {
+			Platform string             `json:"platform"`
+			TDX      *tdxPlatformPolicy `json:"tdx"`
+			SEVSNP   json.RawMessage    `json:"sev_snp"`
+		}{Platform: platform, SEVSNP: json.RawMessage(snp)}
+		return p
+	}
+	pol, class, err := policies("sev-snp", endorsed).snpPolicyFor(chip)
+	if err != nil || class != "c" {
+		t.Fatalf("the policy: %v", err)
+	}
+	// 0x66 is the live -tsme host's PLATFORM_INFO: TSME, ECC, the alias check
+	// and IOMMU write safety.
+	if pol.platformInfoBits() != 0x66 || pol.apiMinor != 58 || pol.abiMinor != 51 || pol.MinimumTCB.turin() != (turinTCB{1, 1, 1, 4, 82}) {
+		t.Fatalf("decoded %+v", pol)
+	}
+	for name, tc := range map[string]struct{ platform, from, to string }{
+		"a field this code does not know": {"sev-snp", `"vmpl":0`, `"vmpl":0,"tio_enabled":true`},
+		"a version with a patch":          {"sev-snp", `"1.58"`, `"1.58.3"`},
+		"a version with a leading zero":   {"sev-snp", `"1.51"`, `"1.051"`},
+		"no version":                      {"sev-snp", `"1.58"`, `""`},
+		"uppercase image id":              {"sev-snp", `"image_id":"00000000000000000000000000000000"`, `"image_id":"0000000000000000000000000000000A"`},
+		"a short family id":               {"sev-snp", `"family_id":"00000000000000000000000000000000"`, `"family_id":"00"`},
+		"a TDX class":                     {"tdx", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := policies(tc.platform, strings.Replace(endorsed, tc.from, tc.to, 1)).snpPolicyFor(chip); err == nil {
+				t.Fatal("admitted")
+			}
+		})
+	}
+	t.Run("an unlisted chip", func(t *testing.T) {
+		other := bytes.Clone(chip)
+		other[1] = 1
+		if _, _, err := policies("sev-snp", endorsed).snpPolicyFor(other); err == nil {
+			t.Fatal("admitted")
+		}
+	})
+}
+
 func TestCheckPlatformStatement(t *testing.T) {
 	doc, _ := fixtureConfig(t)
 	var rel tinfoilRelease

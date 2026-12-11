@@ -580,14 +580,6 @@ func TestVerifyArtifactFreshness_FutureBoundary(t *testing.T) {
 	}
 }
 
-func TestAppraiseTinfoilReplica_TurinIsRefusedByName(t *testing.T) {
-	doc := loadTinfoilDoc(t, replicaSNPTurin)
-	_, err := AppraiseTinfoilReplica(t.Context(), doc, doc.Challenge.Nonce, glmProject, replicaPolicy(glmProject), registryFixtureNow)
-	if err == nil || !strings.Contains(err.Error(), "Turin") {
-		t.Fatalf("err = %v, want a Turin refusal", err)
-	}
-}
-
 // The router's identity in the registry is unknown, so a router document in
 // that format is refused rather than appraised against a guessed name.
 func TestAppraiseTinfoil_RouterInRegistryFormatIsRefused(t *testing.T) {

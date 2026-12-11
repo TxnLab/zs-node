@@ -239,6 +239,117 @@ func (p *platformPolicies) tdxPolicyFor(ppid string) (*tdxPlatformPolicy, string
 	return t, class, nil
 }
 
+// snpPlatformTCB is a TCB floor as a platform policy writes it.
+type snpPlatformTCB struct {
+	FMC   uint8 `json:"fmc_spl"`
+	BL    uint8 `json:"bl_spl"`
+	TEE   uint8 `json:"tee_spl"`
+	SNP   uint8 `json:"snp_spl"`
+	Ucode uint8 `json:"ucode_spl"`
+}
+
+func (t snpPlatformTCB) turin() turinTCB {
+	return turinTCB{FMC: t.FMC, BL: t.BL, TEE: t.TEE, SNP: t.SNP, Ucode: t.Ucode}
+}
+
+// snpPlatformPolicy is one SEV-SNP machine class in the platform
+// endorsements. It is decoded strictly: a field this code does not know is a
+// requirement it would not enforce.
+type snpPlatformPolicy struct {
+	MinimumBuild      uint8          `json:"minimum_build"`
+	MinimumAPIVersion string         `json:"minimum_api_version"`
+	MinimumABIVersion string         `json:"minimum_abi_version"`
+	MinimumGuestSVN   uint32         `json:"minimum_guest_svn"`
+	MinimumTCB        snpPlatformTCB `json:"minimum_tcb"`
+	MinimumLaunchTCB  snpPlatformTCB `json:"minimum_launch_tcb"`
+	GuestPolicy       struct {
+		Debug        bool `json:"debug"`
+		SMT          bool `json:"smt"`
+		MigrateMA    bool `json:"migrate_ma"`
+		SingleSocket bool `json:"single_socket"`
+	} `json:"guest_policy"`
+	PlatformInfo struct {
+		SMTEnabled           bool `json:"smt_enabled"`
+		TSMEEnabled          bool `json:"tsme_enabled"`
+		ECCEnabled           bool `json:"ecc_enabled"`
+		RAPLDisabled         bool `json:"rapl_disabled"`
+		CiphertextHidingDRAM bool `json:"ciphertext_hiding_dram"`
+		AliasCheckComplete   bool `json:"alias_check_complete"`
+		IOMMUWriteSafe       bool `json:"iommu_write_safe"`
+	} `json:"platform_info"`
+	PermitProvisionalFirmware      bool   `json:"permit_provisional_firmware"`
+	VMPL                           uint32 `json:"vmpl"`
+	ImageID                        string `json:"image_id"`
+	FamilyID                       string `json:"family_id"`
+	MinimumLaunchMitigationVector  uint64 `json:"minimum_launch_mitigation_vector"`
+	MinimumCurrentMitigationVector uint64 `json:"minimum_current_mitigation_vector"`
+
+	apiMajor, apiMinor, abiMajor, abiMinor uint8
+	imageID, familyID                      []byte
+}
+
+// platformInfoBits is PLATFORM_INFO as the policy says it must read, bits 0
+// to 6 (SEV-SNP ABI 56860, Table 24). Bit 7 (TIO_EN) and above have no field
+// here, so they must be clear.
+func (p *snpPlatformPolicy) platformInfoBits() uint64 {
+	var v uint64
+	for i, set := range []bool{
+		p.PlatformInfo.SMTEnabled, p.PlatformInfo.TSMEEnabled, p.PlatformInfo.ECCEnabled, p.PlatformInfo.RAPLDisabled,
+		p.PlatformInfo.CiphertextHidingDRAM, p.PlatformInfo.AliasCheckComplete, p.PlatformInfo.IOMMUWriteSafe,
+	} {
+		if set {
+			v |= 1 << i
+		}
+	}
+	return v
+}
+
+// snpVersion reads a "major.minor" firmware or ABI version.
+func snpVersion(s string) (major, minor uint8, ok bool) {
+	var a, b int
+	if n, err := fmt.Sscanf(s, "%d.%d", &a, &b); err != nil || n != 2 || fmt.Sprintf("%d.%d", a, b) != s ||
+		a < 0 || a > 255 || b < 0 || b > 255 {
+		return 0, 0, false
+	}
+	return uint8(a), uint8(b), true
+}
+
+// snpPolicyFor returns the SEV-SNP policy for the machine whose report
+// carries chipID, the twin of tdxPolicyFor: the platform release lists each
+// machine by its whole 64-byte CHIP_ID, a Turin's being 8 bytes and 56 zeros.
+func (p *platformPolicies) snpPolicyFor(chipID []byte) (*snpPlatformPolicy, string, error) {
+	id := hex.EncodeToString(chipID)
+	class, ok := p.Machines[id]
+	if !ok {
+		return nil, "", fmt.Errorf("registry: platform endorsements do not list SEV-SNP machine %s", id)
+	}
+	pol, ok := p.Policies[class]
+	if !ok || pol.Platform != "sev-snp" || len(pol.SEVSNP) == 0 {
+		return nil, "", fmt.Errorf("registry: machine class %q has no SEV-SNP policy", class)
+	}
+	var s snpPlatformPolicy
+	if err := jsonv2.Unmarshal(pol.SEVSNP, &s, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return nil, "", fmt.Errorf("registry: machine class %q SEV-SNP policy: %w", class, err)
+	}
+	var okAPI, okABI bool
+	s.apiMajor, s.apiMinor, okAPI = snpVersion(s.MinimumAPIVersion)
+	s.abiMajor, s.abiMinor, okABI = snpVersion(s.MinimumABIVersion)
+	if !okAPI || !okABI {
+		return nil, "", fmt.Errorf("registry: machine class %q names no firmware or ABI version floor", class)
+	}
+	for name, f := range map[string]struct {
+		v    string
+		into *[]byte
+	}{"image_id": {s.ImageID, &s.imageID}, "family_id": {s.FamilyID, &s.familyID}} {
+		b, err := hex.DecodeString(f.v)
+		if err != nil || len(b) != 16 || f.v != strings.ToLower(f.v) {
+			return nil, "", fmt.Errorf("registry: machine class %q: %s is not 16 bytes of lowercase hex", class, name)
+		}
+		*f.into = b
+	}
+	return &s, class, nil
+}
+
 // registryGitHubBuild is a container's provenance requirement: the build
 // that must have produced its image.
 type registryGitHubBuild struct {

@@ -26,9 +26,10 @@
 // catalog.json mapping each model to its registry project, as the gateway
 // relay serves them. Without it the node's own fixtures run.
 //
-// Ours runs with the vendor check stubbed: tinfoil-go checks the Intel chain
-// against the collateral the document carries, ours against Intel's PCS live
-// (chain.go), which a replay cannot reach. Every other check runs on both
+// Ours runs with the Intel chain stubbed: tinfoil-go checks it against the
+// collateral the document carries, ours against Intel's PCS live (chain.go),
+// whose current answers postdate a capture. AMD's half runs in full, with the
+// document's own CRL in place of AMD's KDS. Every other check runs on both
 // sides.
 package tinfoildiff
 
@@ -69,6 +70,7 @@ func capturedDocs(t *testing.T) []captured {
 			{"glm-5-3", "tinfoil-inference/glm-5-3", filepath.Join(td, "tinfoil_replica_tdx_glm-5-3_2026-12-10.json")},
 			{"gpt-oss-120b", "tinfoil-inference/gpt-oss-120b", filepath.Join(td, "tinfoil_replica_tdx_gpt-oss-120b_2026-12-10.json")},
 			{"glm-5-3 turin", "tinfoil-inference/glm-5-3", filepath.Join(td, "tinfoil_replica_snp_turin_glm-5-3_2026-12-10.json")},
+			{"gemma4-31b turin", "tinfoil-inference/gemma4-31b", filepath.Join(td, "tinfoil_replica_snp_turin7_gemma4-31b_2026-12-10.json")},
 		}
 	}
 	var catalog map[string]struct {
@@ -159,16 +161,35 @@ func runTheirs(t *testing.T, docs []captured) map[string]theirResult {
 
 func passTDX(context.Context, []byte) error { return nil }
 
+// carriedTurin is our Turin check with the document's own CRL served in place
+// of AMD's KDS: the VCEK, its binding to the report and the signature all
+// run, which tinfoil-go also checks.
+func carriedTurin(t *testing.T, doc *upstreamattest.TinfoilDocument) func(context.Context, []byte, upstreamattest.SNPEndorsement, time.Time) error {
+	for _, c := range doc.Collateral {
+		if c.ID != "cpu-crl" {
+			continue
+		}
+		var crl struct {
+			DER []byte `json:"crl_der_base64"`
+		}
+		if err := json.Unmarshal(c.Data, &crl); err != nil {
+			t.Fatal(err)
+		}
+		return upstreamattest.NewTurinVerifierWithCRL(crl.DER)
+	}
+	return nil
+}
+
 // TestDifferential_RegistryReplicas requires the two verifiers to agree on
 // every document: both admit or both refuse, and where both admit, on the
 // config, the TLS key, the boot measurement and the runtime and platform
-// releases. SEV-SNP documents are refused by ours by design (every captured
-// replica is Turin, which our SNP verifier cannot check yet); they are
-// counted and named, not compared.
+// releases. Ours holds Turin to a higher firmware floor than theirs (SNP 7
+// against the platform policy's 4), so a Turin document ours refuses on that
+// floor and theirs admits is counted and named, not a disagreement.
 func TestDifferential_RegistryReplicas(t *testing.T) {
 	docs := capturedDocs(t)
 	theirs := runTheirs(t, docs)
-	var agreedAdmit, agreedRefuse, oursSNP int
+	var agreedAdmit, agreedRefuse, oursFloor int
 	for _, c := range docs {
 		t.Run(c.name, func(t *testing.T) {
 			raw, err := os.ReadFile(c.path)
@@ -180,15 +201,15 @@ func TestDifferential_RegistryReplicas(t *testing.T) {
 				t.Fatal(err)
 			}
 			th := theirs[c.path]
-			pol := upstreamattest.TinfoilPolicy{ModelRepos: []string{c.project}, VerifyTDX: passTDX}
+			pol := upstreamattest.TinfoilPolicy{ModelRepos: []string{c.project}, VerifyTDX: passTDX, VerifyTurin: carriedTurin(t, &doc)}
 			ours, ourErr := upstreamattest.AppraiseTinfoilReplica(t.Context(), &doc, doc.Challenge.Nonce, c.project, pol, diffNow)
 
-			if ourErr != nil && strings.Contains(doc.CPUEvidence.Format, "sev-snp") {
-				oursSNP++
-				t.Logf("SEV-SNP, refused by design: %v (tinfoil-go: %q)", ourErr, th.Err)
-				return
-			}
+			snp := strings.Contains(doc.CPUEvidence.Format, "sev-snp")
 			switch {
+			case snp && th.Err == "" && ourErr != nil && strings.Contains(ourErr.Error(), "is below the floor"):
+				oursFloor++
+				t.Logf("Turin below our firmware floor, which tinfoil-go's is under: %v", ourErr)
+				return
 			case th.Err != "" && ourErr != nil:
 				agreedRefuse++
 				t.Logf("both refuse\n  ours:   %v\n  theirs: %s", ourErr, th.Err)
@@ -222,8 +243,13 @@ func TestDifferential_RegistryReplicas(t *testing.T) {
 			if ours.HPKEKey == nil || !strings.EqualFold(wantKey, hex.EncodeToString(ours.HPKEKey.Bytes())) || ours.HPKEKey.KEM() != wantKEM {
 				t.Errorf("HPKE key: ours %v, theirs %s / pq %s (%s)", ours.HPKEKey, th.HPKEKey, th.HPKEPQKey, th.HPKEFormat)
 			}
-			if !strings.Contains(strings.ToLower(th.Measurement), ours.Measurements["mrtd"]) {
-				t.Errorf("MRTD: ours %s not in theirs %s", ours.Measurements["mrtd"], th.Measurement)
+			// The boot measurement: MRTD on TDX, MEASUREMENT on SEV-SNP.
+			key := "mrtd"
+			if snp {
+				key = "snp_measurement"
+			}
+			if m := ours.Measurements[key]; m == "" || !strings.Contains(strings.ToLower(th.Measurement), m) {
+				t.Errorf("%s: ours %q not in theirs %s", key, m, th.Measurement)
 			}
 			// tinfoil-go reports the release tag, ours the pin's tag with
 			// its build suffix ("v0.15.5+gpu").
@@ -235,5 +261,5 @@ func TestDifferential_RegistryReplicas(t *testing.T) {
 			}
 		})
 	}
-	t.Logf("agree: %d admitted, %d refused; SEV-SNP refused by design: %d", agreedAdmit, agreedRefuse, oursSNP)
+	t.Logf("agree: %d admitted, %d refused; Turin below our floor only: %d", agreedAdmit, agreedRefuse, oursFloor)
 }

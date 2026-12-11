@@ -221,6 +221,11 @@ type TinfoilPolicy struct {
 	// NewSNPVerifier in production; nil refuses an SNP router.
 	VerifySNP func(ctx context.Context, report []byte, e SNPEndorsement, now time.Time) error
 
+	// VerifyTurin checks AMD's signature over an AMD Turin report, which
+	// go-sev-guest cannot read. NewTurinVerifier in production; nil refuses
+	// a Turin enclave.
+	VerifyTurin func(ctx context.Context, report []byte, e SNPEndorsement, now time.Time) error
+
 	// codeRepo overrides TinfoilRouterRepo, so the replay tests can run
 	// the same appraisal over a captured model-enclave document. No
 	// production construction site sets it.
@@ -444,15 +449,20 @@ func checkTinfoilSNP(doc *TinfoilDocument, report, want []byte) (SNPEndorsement,
 	if policy>>snpPolicyMigrateMABit&1 == 1 {
 		return none, errors.New("upstreamattest: tinfoil SNP guest policy permits a migration agent, which can export guest memory")
 	}
-	// Turin is refused by name rather than attempted. go-sev-guest v0.15.0
-	// predates Turin's VCEK URLs, chip ids and TCB layout, so it would fail
-	// with an error about certificates instead of about the release it
-	// cannot read. A Turin router is an outage for this protocol until an
-	// upstream release supports it; Tinfoil's fork of the library is not
-	// the fix.
+	// A Turin router is refused by name. go-sev-guest v0.15.0 cannot read
+	// Turin, and verifyTurin, which can, serves the gateway's registry
+	// replicas: a router's config binding is its own (no HOST_DATA), and no
+	// Turin router has been seen to say what it is.
 	if report[snpCPUIDFamilyOff] == snpFamilyTurin {
 		return none, errors.New("upstreamattest: tinfoil router runs on AMD Turin, which this build's SEV-SNP verifier cannot check yet")
 	}
+	return snpEndorsementFrom(doc)
+}
+
+// snpEndorsementFrom reads the VCEK and its chain from the document's
+// cpu-endorsement collateral.
+func snpEndorsementFrom(doc *TinfoilDocument) (SNPEndorsement, error) {
+	var none SNPEndorsement
 	var endorsement struct {
 		VCEKDERBase64 string `json:"vcek_der_base64"`
 		CertChainPEM  string `json:"cert_chain_pem"`

@@ -50,9 +50,10 @@ type gatewayCatalogFetcher func(ctx context.Context, baseURL string) (map[string
 
 type tinfoilModelListFetcher func(ctx context.Context) (map[string]tinfoilListedModel, error)
 
-// enclavePlatformFetcher returns the cpu_evidence.format of the document the
-// gateway relays for host.
-type enclavePlatformFetcher func(ctx context.Context, baseURL, host string) (string, error)
+// enclavePlatformFetcher reads the document the gateway relays for host and
+// returns upstreamattest.ReplicaPlatformRefusal of it: nil when the node can
+// appraise that replica's platform. err is a fetch that did not answer.
+type enclavePlatformFetcher func(ctx context.Context, baseURL, host string) (refusal, err error)
 
 // The gateway lookups, variables so a test can run runInit's gateway path
 // without the network.
@@ -64,28 +65,30 @@ var (
 
 // fetchTinfoilEnclavePlatform reads which platform one replica runs on, from
 // the document the gateway relays for it. Nothing is appraised: a model with
-// no Intel replica cannot boot, and that is all init needs to know.
-func fetchTinfoilEnclavePlatform(ctx context.Context, baseURL, host string) (string, error) {
+// no replica on a platform the node appraises cannot boot, and that is all
+// init needs to know.
+func fetchTinfoilEnclavePlatform(ctx context.Context, baseURL, host string) (refusal, err error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return "", fmt.Errorf("base URL %q is not an https URL", baseURL)
+		return nil, fmt.Errorf("base URL %q is not an https URL", baseURL)
 	}
 	nonce := make([]byte, 32)
 	_, _ = rand.Read(nonce) // never fails: crypto/rand aborts the process instead
 	q := url.Values{"nonce": {hex.EncodeToString(nonce)}, "enclave": {host}}
 	body, err := getCapped(ctx, "https://"+u.Host+upstreamattest.TinfoilAttestationPath+"?"+q.Encode(), 4<<20)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	var d struct {
-		CPUEvidence struct {
-			Format string `json:"format"`
-		} `json:"cpu_evidence"`
-	}
+	return enclavePlatformRefusal(body)
+}
+
+// enclavePlatformRefusal reads a relayed attestation document's platform.
+func enclavePlatformRefusal(body []byte) (refusal, err error) {
+	var d upstreamattest.TinfoilDocument
 	if err := json.Unmarshal(body, &d); err != nil {
-		return "", fmt.Errorf("the attestation document: %w", err)
+		return nil, fmt.Errorf("the attestation document: %w", err)
 	}
-	return d.CPUEvidence.Format, nil
+	return upstreamattest.ReplicaPlatformRefusal(&d), nil
 }
 
 const gatewayPlatformBudget = 45 * time.Second
@@ -99,11 +102,12 @@ func quotedList(ids []string) string {
 	return strings.Join(q, ", ")
 }
 
-// hasIntelReplica reports whether one of sample runs on Intel TDX, asking one
+// hasAppraisableReplica reports whether one of sample runs on a platform the
+// node appraises (Intel TDX, or AMD Turin at the firmware floor), asking one
 // at a time and stopping at the first. answered is false when some host could
 // not be asked, which leaves the answer open. sample is
 // upstreamattest.GatewayReplicaSample's, the hosts the gate appraises.
-func hasIntelReplica(ctx context.Context, fetch enclavePlatformFetcher, base string, sample []string) (intel, answered bool) {
+func hasAppraisableReplica(ctx context.Context, fetch enclavePlatformFetcher, base string, sample []string) (ok, answered bool) {
 	// One budget for the model, not one per host: a gateway that stalls on
 	// every relay would otherwise hold init for the per-fetch timeout times
 	// the whole sample. A host not reached by then reads as unanswered.
@@ -111,12 +115,12 @@ func hasIntelReplica(ctx context.Context, fetch enclavePlatformFetcher, base str
 	defer cancel()
 	answered = true
 	for _, h := range sample {
-		format, err := fetch(ctx, base, h)
+		refusal, err := fetch(ctx, base, h)
 		if err != nil {
 			answered = false
 			continue
 		}
-		if format == upstreamattest.TinfoilTDXQuoteFormat {
+		if refusal == nil {
 			return true, true
 		}
 	}
@@ -224,8 +228,8 @@ func checkGatewayMode(f initFlags, prior *config.Config, base string) error {
 // Without the list, nothing says which catalog models chat, so the operator
 // names them with --models.
 //
-// A model is offered only if one of its replicas runs on Intel TDX, the one
-// platform the node appraises, since boot refuses a declared model with none.
+// A model is offered only if one of its replicas runs on a platform the node
+// appraises, since boot refuses a declared model with none.
 // carried is the require_model_repos of a gateway block a --from run keeps
 // as written: with no --models, only models it already admits are offered,
 // or the node would declare a model its own block refuses.
@@ -295,10 +299,10 @@ func gatewayReport(ctx context.Context, p *prompter, base string, catalog map[st
 	}
 
 	type lookup struct {
-		src             string
-		srcErr          error
-		noHosts         bool
-		intel, answered bool
+		src          string
+		srcErr       error
+		noHosts      bool
+		ok, answered bool
 	}
 	found := make([]lookup, len(rep.Models))
 	var wg sync.WaitGroup
@@ -310,7 +314,7 @@ func gatewayReport(ctx context.Context, p *prompter, base string, catalog map[st
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			found[i].intel, found[i].answered = hasIntelReplica(ctx, lk.platform, base, sample)
+			found[i].ok, found[i].answered = hasAppraisableReplica(ctx, lk.platform, base, sample)
 			found[i].src, found[i].srcErr = enclaveSource(ctx, lk.config, m.ID,
 				upstreamattest.TinfoilRouterEntry{Project: e.Project})
 		})
@@ -318,7 +322,7 @@ func gatewayReport(ctx context.Context, p *prompter, base string, catalog map[st
 	wg.Wait()
 
 	var kept []probe.Model
-	var amdOnly, unhosted []string
+	var unappraisable, unhosted []string
 	for i, m := range rep.Models {
 		project := catalog[m.ID].Project
 		switch r := found[i]; {
@@ -328,14 +332,14 @@ func gatewayReport(ctx context.Context, p *prompter, base string, catalog map[st
 			}
 			unhosted = append(unhosted, m.ID)
 			continue
-		case !r.intel && r.answered:
+		case !r.ok && r.answered:
 			if len(models) > 0 {
-				return nil, fmt.Errorf("--models names %q, which the gateway serves only from AMD enclaves; "+
-					"the node appraises Intel TDX enclaves only, so it would not start", m.ID)
+				return nil, fmt.Errorf("--models names %q, none of whose enclaves runs on Intel TDX or on AMD "+
+					"Turin firmware at the node's floor, so it would not start", m.ID)
 			}
-			amdOnly = append(amdOnly, m.ID)
+			unappraisable = append(unappraisable, m.ID)
 			continue
-		case !r.intel:
+		case !r.ok:
 			p.printf("  %q: could not read which platform its enclaves run on; the node's boot checks it\n", m.ID)
 		}
 		if err := found[i].srcErr; err != nil {
@@ -346,15 +350,15 @@ func gatewayReport(ctx context.Context, p *prompter, base string, catalog map[st
 		}
 		kept = append(kept, m)
 	}
-	if len(amdOnly) > 0 {
-		p.printf("  left out %s: served only from AMD enclaves, which the node does not appraise\n",
-			quotedList(amdOnly))
+	if len(unappraisable) > 0 {
+		p.printf("  left out %s: no enclave runs on Intel TDX or on AMD Turin firmware at the node's floor\n",
+			quotedList(unappraisable))
 	}
 	if len(unhosted) > 0 {
 		p.printf("  left out %s: the gateway's catalog lists no enclave for them\n", quotedList(unhosted))
 	}
 	rep.Endpoints.ResponsesMissing = slices.DeleteFunc(rep.Endpoints.ResponsesMissing, func(id string) bool {
-		return slices.Contains(amdOnly, id) || slices.Contains(unhosted, id)
+		return slices.Contains(unappraisable, id) || slices.Contains(unhosted, id)
 	})
 	rep.Models = kept
 	return rep, nil
