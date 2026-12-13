@@ -147,10 +147,14 @@ The operator-relevant takeaway:
   `verifier_derived`, `provider_asserted` or `operator_asserted` — there is no
   "verified" status, so a bare `asserted` says nothing about *who* established
   it. Today `tee_attested` and `tcb_up_to_date` are `hardware_proven`, while
-  `gpu_attested` and `os_known_good` are `verifier_derived`, i.e. the gateway's
-  own judgment. Your node does not inherit the second one for the OS image: the
-  boot gate re-derives it against this build's trusted set, so that claim is a
-  cross-check rather than evidence.
+  `no_unattested_accelerators` and `os_known_good` are `verifier_derived`, i.e.
+  the gateway's own judgment. Your node does not inherit the second one for the
+  OS image: the boot gate re-derives it against this build's trusted set, so
+  that claim is a cross-check rather than evidence.
+  `no_unattested_accelerators` says that no GPU or NVSwitch attached to the
+  enclave that sees the plaintext is outside a verified confidential-computing
+  attestation, so a CPU-only machine asserts it too. Older gateways send this
+  claim as `gpu_attested`.
 
 What this does **not** mean:
 
