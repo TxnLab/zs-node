@@ -298,10 +298,26 @@ func turinVCEK(cert *x509.Certificate) (tcb turinTCB, hwid []byte, err error) {
 
 // ReplicaPlatformRefusal says, from a gateway replica's document alone, why
 // the node would refuse its platform: nil for Intel TDX, and for AMD Turin
-// when the report's firmware meets this build's floor. Nothing is verified,
-// so nil means only that the platform is not the reason; it lets zs-node init
-// leave out a model whose every replica boot would refuse.
+// when the report's firmware meets this build's floor, in either case on GPUs
+// whose evidence passes checkNVIDIAGPUs. Nothing is bound to the hardware and
+// nothing reaches a vendor, so nil means only that the platform is not the
+// reason; it lets zs-node init leave out a model whose every replica boot
+// would refuse.
 func ReplicaPlatformRefusal(doc *TinfoilDocument) error {
+	if err := replicaCPURefusal(doc); err != nil {
+		return err
+	}
+	de, err := base64.StdEncoding.DecodeString(doc.DeviceEvidence)
+	if err != nil {
+		return fmt.Errorf("%w: its device evidence is not base64", ErrTinfoilPlatformUnsupported)
+	}
+	if _, err := checkNVIDIAGPUs(de, doc.Challenge.Nonce, time.Now()); err != nil {
+		return fmt.Errorf("%w: %s", ErrTinfoilPlatformUnsupported, strings.TrimPrefix(err.Error(), "upstreamattest: "))
+	}
+	return nil
+}
+
+func replicaCPURefusal(doc *TinfoilDocument) error {
 	switch doc.CPUEvidence.Format {
 	case tinfoilTDXQuote:
 		return nil

@@ -22,9 +22,28 @@ const (
 	replicaSNPTurin  = "testdata/tinfoil_replica_snp_turin_glm-5-3_2026-12-10.json"
 )
 
+// Replicas relayed on 2026-12-14, after driver 595.112.13 moved every GPU's
+// opaque data to the headed (NVDAOD) layout. The 2026-12-10 replicas' driver,
+// 595.71.05, is below the floor, so only these pass the whole GPU check.
+const (
+	replicaHeadedGLM    = "testdata/tinfoil_replica_tdx_glm-5-3_2026-12-14.json"
+	replicaHeadedGPTOSS = "testdata/tinfoil_replica_tdx_gpt-oss-120b_2026-12-14.json"
+	// An amd-turin-prod-tsme host at SNP 7, like replicaSNPTurin7.
+	replicaHeadedTurin7 = "testdata/tinfoil_replica_snp_turin7_gemma4-31b_2026-12-14.json"
+)
+
 // registryFixtureNow is when the replica fixtures were captured. Their
 // approvals are at most a week old then.
 var registryFixtureNow = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+// replicaCapturedAt is when a replica fixture was captured.
+func replicaCapturedAt(path string) time.Time {
+	switch path {
+	case replicaHeadedGLM, replicaHeadedGPTOSS, replicaHeadedTurin7:
+		return time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
+	}
+	return registryFixtureNow
+}
 
 func collateralRaw(t *testing.T, doc *TinfoilDocument, id string) json.RawMessage {
 	t.Helper()
@@ -69,7 +88,7 @@ func TestVerifyArtifactFreshness(t *testing.T) {
 }
 
 func replicaPolicy(projects ...string) TinfoilPolicy {
-	return TinfoilPolicy{ModelRepos: projects, VerifyTDX: passTDX, VerifySNP: passSNP}
+	return TinfoilPolicy{ModelRepos: projects, VerifyTDX: passTDX, VerifySNP: passSNP, VerifyGPUs: replayGPUs(), noDriverFloor: true}
 }
 
 func TestAppraiseTinfoilReplica_TDX(t *testing.T) {

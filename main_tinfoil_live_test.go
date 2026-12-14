@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/TxnLab/zs-node/internal/config"
 	"github.com/TxnLab/zs-node/internal/llm"
+	"github.com/TxnLab/zs-node/internal/upstreamgate"
 )
 
 // The node's own Tinfoil code against the live router, end to end: boot's
@@ -227,14 +229,13 @@ func checkPerPayerCache(t *testing.T, p llm.Provider) {
 }
 
 // liveGatewayModels are the gateway's chat models with a replica the node
-// admits, and their config-registry projects. inkling-2-small runs on one
-// Turin host at SNP 5 (2026-12-10), below the floor, so a node declaring it
-// would not boot.
+// admits, and their config-registry projects. kimi-k3-1-pro runs only on
+// Turin hosts below the firmware floor (SNP 5 and 6, 2026-12-14), so a node
+// declaring it would not boot.
 var liveGatewayModels = map[string]string{
 	"deepseek-v4-1-flash": "tinfoil-inference/deepseek-v4-1-flash",
 	"glm-5-3":             "tinfoil-inference/glm-5-3",
 	"gpt-oss-120b":        "tinfoil-inference/gpt-oss-120b",
-	"kimi-k3-1-pro":       "tinfoil-inference/kimi-k3-1-pro",
 	"gemma4-31b":          "tinfoil-inference/gemma4-31b",
 	"llama3-3-70b":        "tinfoil-inference/llama3-3-70b",
 }
@@ -258,13 +259,25 @@ func TestLive_TinfoilGateway_BootAppraisalAndInference(t *testing.T) {
 	cfg := liveTinfoilConfigFor(t, liveGatewayBase, config.TEEUpstreamProtocolTinfoilGatewayV1, models, projects)
 	ctx := t.Context()
 
+	start := time.Now()
 	ua, err := setUpUpstreamAttestation(ctx, cfg, liveLogger(t))
 	if err != nil {
 		t.Fatalf("boot appraisal refused the gateway's enclaves: %v", err)
 	}
+	// The cold boot asks NVIDIA for every RIM and every chip's revocation
+	// status, all inside the boot budget; read this against it.
+	t.Logf("boot appraisal took %s of the %s budget", time.Since(start).Round(time.Millisecond), upstreamgate.BootBudget)
 	perModel := map[string]int{}
+	gpus := map[string]int{}
 	for _, e := range ua.Verdict.Enclaves {
 		perModel[e.Model]++
+		gpus[e.Model+": "+e.GPUs]++
+		if !strings.Contains(e.GPUs, "driver 5") {
+			t.Errorf("%s at %s was admitted with no GPU appraised: %q", e.Model, e.Host, e.GPUs)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(gpus)) {
+		t.Logf("%3d enclaves  %s", gpus[k], k)
 	}
 	t.Logf("admitted %d enclaves %v, keyset %s, not_after %s", len(ua.Verdict.Enclaves), perModel,
 		ua.Verdict.KeysetDigest, ua.Verdict.NotAfter.Format(time.RFC3339))

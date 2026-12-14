@@ -6,6 +6,7 @@
 package upstreamgate
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"testing"
@@ -59,6 +60,30 @@ func TestNew_Tinfoil(t *testing.T) {
 	}
 }
 
+// The NVIDIA key is the operator's env var, named in the operator docs; a
+// typo here would send none while NVIDIA requires one.
+func TestNew_TinfoilGatewayReadsTheNVIDIAKey(t *testing.T) {
+	if NVIDIAKeyEnv != "NODE_NVIDIA_ATTESTATION_KEY" {
+		t.Fatalf("NVIDIAKeyEnv = %q", NVIDIAKeyEnv)
+	}
+	t.Setenv(NVIDIAKeyEnv, "nvidia-key")
+	var got string
+	orig := newNVIDIAVerifier
+	t.Cleanup(func() { newNVIDIAVerifier = orig })
+	newNVIDIAVerifier = func(key string) func(context.Context, []*upstreamattest.NVIDIAGPU, time.Time) error {
+		got = key
+		return orig(key)
+	}
+	cfg := cfgFor(config.TEEUpstreamProtocolTinfoilGatewayV1)
+	cfg.TEE.UpstreamAttestation.RequireModelRepos = []string{"tinfoil-inference/gpt-oss-120b"}
+	if _, _, err := New(cfg, "key"); err != nil {
+		t.Fatal(err)
+	}
+	if got != "nvidia-key" {
+		t.Fatalf("the verifier got key %q, want the one in %s", got, NVIDIAKeyEnv)
+	}
+}
+
 func TestNew_TinfoilGateway(t *testing.T) {
 	cfg := cfgFor(config.TEEUpstreamProtocolTinfoilGatewayV1)
 	cfg.TEE.UpstreamAttestation.RequireModelRepos = []string{"tinfoil-inference/gpt-oss-120b"}
@@ -82,6 +107,9 @@ func TestNew_TinfoilGateway(t *testing.T) {
 	// Without it every Turin replica is refused: fail closed, and silent.
 	if tg.Policy.VerifyTurin == nil {
 		t.Error("no Turin verifier, so every AMD replica is refused")
+	}
+	if tg.Policy.VerifyGPUs == nil {
+		t.Error("no GPU verifier, so every replica is refused")
 	}
 	if !slices.Equal(tg.DeclaredModels, []string{"gpt-oss-120b"}) {
 		t.Errorf("DeclaredModels = %v", tg.DeclaredModels)

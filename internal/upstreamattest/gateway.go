@@ -48,6 +48,9 @@ type GatewayEnclave struct {
 	Release      string // project@revision
 	NotAfter     time.Time
 	AppraisedAt  time.Time
+	// GPUs says what the appraisal admitted the model to run on, for logs:
+	// the count, chips, driver and VBIOS.
+	GPUs string
 }
 
 // gatewayMaxReplicasPerModel bounds the appraisals per model per refresh,
@@ -309,6 +312,7 @@ func (g *TinfoilGatewayGate) appraiseOne(ctx context.Context, model, host, proje
 	return GatewayEnclave{
 		Model: model, Host: host, Key: v.HPKEKey,
 		KeysetDigest: v.KeysetDigest, Release: v.RepoCommit, NotAfter: v.NotAfter, AppraisedAt: now,
+		GPUs: fmt.Sprintf("%s×%s driver %s VBIOS %s", v.Measurements["gpus"], v.Measurements["gpu_arch"], v.Measurements["gpu_driver"], v.Measurements["gpu_vbios"]),
 	}, nil
 }
 

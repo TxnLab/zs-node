@@ -11,6 +11,7 @@ package upstreamgate
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/TxnLab/zerosignal/go/attest"
@@ -23,6 +24,13 @@ import (
 // TLS dial, the vendor's collateral reads and a catalog fetch. The verifiers
 // take their context per call, so this is the real ceiling.
 const BootBudget = 90 * time.Second
+
+// NVIDIAKeyEnv names an optional key for NVIDIA's attestation services. They
+// answer without one today; NVIDIA has said keys may become required.
+const NVIDIAKeyEnv = "NODE_NVIDIA_ATTESTATION_KEY"
+
+// newNVIDIAVerifier is a variable so a test can see which key reaches it.
+var newNVIDIAVerifier = upstreamattest.NewNVIDIAVerifier
 
 // New returns the appraiser for cfg's tee.upstream_attestation and the client
 // it pins, or nils when the block is not configured. apiKey is passed rather
@@ -54,6 +62,9 @@ func New(cfg *config.Config, apiKey string) (upstreamattest.Appraiser, *upstream
 				// verifier because go-sev-guest cannot read its VCEK.
 				VerifyTurin: upstreamattest.NewTurinVerifier(),
 				VerifyTDX:   upstreamattest.NewChainVerifier(),
+				// Every replica runs the model on NVIDIA GPUs, which the
+				// enclave checks once at boot and nobody checks after.
+				VerifyGPUs: newNVIDIAVerifier(os.Getenv(NVIDIAKeyEnv)),
 			},
 			DeclaredModels: cfg.Zs.TextModelIDs(),
 			KeepFor:        upstreamattest.LeaseStaleAfter(ua.ResolvedRefreshInterval()),

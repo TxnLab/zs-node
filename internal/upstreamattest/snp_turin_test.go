@@ -45,7 +45,7 @@ func realTurin(t *testing.T, doc *TinfoilDocument) func(context.Context, []byte,
 }
 
 func turinPolicy(t *testing.T, doc *TinfoilDocument, projects ...string) TinfoilPolicy {
-	return TinfoilPolicy{ModelRepos: projects, VerifyTDX: passTDX, VerifyTurin: realTurin(t, doc)}
+	return TinfoilPolicy{ModelRepos: projects, VerifyTDX: passTDX, VerifyTurin: realTurin(t, doc), VerifyGPUs: replayGPUs(), noDriverFloor: true}
 }
 
 func turinReportOf(t *testing.T, doc *TinfoilDocument) []byte {
@@ -573,9 +573,10 @@ func TestReplicaPlatformRefusal(t *testing.T) {
 		edit func(d *TinfoilDocument)
 		want string
 	}{
-		"TDX":            {path: replicaTDXGLM},
-		"Turin at SNP 7": {path: replicaSNPTurin7},
-		"Turin at SNP 5": {path: replicaSNPTurin, want: "snp 5"},
+		"TDX":                      {path: replicaHeadedGLM},
+		"Turin at SNP 7":           {path: replicaHeadedTurin7},
+		"Turin at SNP 5":           {path: replicaSNPTurin, want: "snp 5"},
+		"a driver below the floor": {path: replicaTDXGLM, want: "below the branch's floor"},
 		"Genoa": {path: replicaSNPTurin7, want: "not Turin", edit: func(d *TinfoilDocument) {
 			editReport(t, d, func(r []byte) { r[snpCPUIDFamilyOff] = 0x19 })
 		}},
@@ -584,6 +585,15 @@ func TestReplicaPlatformRefusal(t *testing.T) {
 		}},
 		"an unknown format": {path: replicaTDXGLM, want: "evidence format", edit: func(d *TinfoilDocument) {
 			d.CPUEvidence.Format = "https://example/other"
+		}},
+		"device evidence that is not base64": {path: replicaTDXGLM, want: "device evidence is not base64", edit: func(d *TinfoilDocument) {
+			// Bytes before the bad character decode, so a check that only
+			// looked at whether anything decoded would pass this.
+			d.DeviceEvidence = "AAAA!!"
+		}},
+		// The CPU half passes, so only the GPU branch can refuse it.
+		"a GPU answering another nonce": {path: replicaSNPTurin7, want: "answers another nonce", edit: func(d *TinfoilDocument) {
+			d.Challenge.Nonce = strings.Repeat("ab", 32)
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {

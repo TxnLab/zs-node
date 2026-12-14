@@ -107,10 +107,13 @@ The operator-relevant takeaway:
   RTMR3 to recover `compose-hash` and `os-image-hash`, validates the
   `app_compose` preimage against a published release skeleton, and
   confirms the `report_data` binding to the sealing key you advertise —
-  all before it will seal anything to that key. **No GPU evidence is
-  produced or verified anywhere in this build**: the bundle's `gpu_eat`
+  all before it will seal anything to that key. **Your node's own GPU
+  produces no evidence, and no payer verifies one**: the bundle's `gpu_eat`
   field has no producer and no consumer, and NRAS is never contacted.
-  See the implementation-status callout at the top of this file.
+  See the implementation-status callout at the top of this file. The one
+  GPU check in this build is the node's own check of the GPUs behind a
+  Tinfoil gateway (see [Tinfoil's gateway as the
+  upstream](#tinfoils-gateway-as-the-upstream)).
 - Your binary's measurement is part of the attestation. Modifying the
   zs-node code (e.g. to add prompt logging) changes the measurement
   and your attestation no longer matches the published reference build.
@@ -1942,7 +1945,36 @@ What the node checks at boot and at every `refresh_interval`:
   - each container the config runs: its image digest must carry a signed
     build provenance from the repository and commit the config names;
   - the key it publishes for sealing prompts (HPKE), which the quote commits
-    to. An enclave publishing none is refused.
+    to. An enclave publishing none is refused;
+  - every NVIDIA GPU the model runs on. The enclave collects each GPU's signed
+    measurement report for the node's nonce, and the quote commits to them.
+    The node checks:
+    - that each report is signed by its GPU's key, which chains to NVIDIA's
+      device root that this release pins. The report must carry the
+      certificate's firmware digest (FWID), and no GPU may be listed twice;
+    - that every measurement matches the reference values NVIDIA signs for
+      the GPU's driver and VBIOS, fetched from NVIDIA's RIM service and
+      checked against NVIDIA's RIM root, which this release also pins;
+    - that no certificate behind the GPU or the reference values is revoked,
+      using NVIDIA's OCSP responder;
+    - that the GPUs cannot pass data between them in the clear. A Hopper
+      enclave must have exactly one GPU, because Hopper GPUs send traffic
+      over NVLink unencrypted unless they run in protected-PCIe mode, and
+      that mode also needs its NVSwitches checked. A Blackwell enclave may
+      have any number of GPUs, since Blackwell encrypts NVLink inside the
+      confidential VM.
+
+    This matches the GPU firmware to NVIDIA's signed reference values. It
+    cannot match it to public source, because NVIDIA's firmware is closed.
+    The driver must be at or above this release's floor for its branch, the
+    fixes NVIDIA's December 2026 bulletin names: 580.196.11 on R580,
+    595.112.13 on R595 and 620.70.10 on R620. A driver on any other branch is
+    refused. Without the floor, a GPU rolled back to an older driver would
+    still pass, because NVIDIA keeps publishing signed reference values for
+    old drivers. Every GPU behind Tinfoil on 2026-12-14 ran 595.112.13.
+    There is no VBIOS floor.
+    The GPU report is not bound to the CPU it sits beside, so the node
+    relies on the checked enclave code to collect it from its own GPUs.
 - **AMD enclaves below the firmware floor are refused**, so a model's prompts
   go only to its Intel enclaves and its up-to-date AMD ones. On 2026-12-10
   some of Tinfoil's Turin hosts ran SNP 5, among them the only one serving
@@ -1956,7 +1988,18 @@ reserves are refused, with a WARN naming it, while the other models keep
 serving. The node stops serving altogether only when no enclave of any model
 is left. An enclave the catalog still lists but the gateway cannot reach is
 kept for up to eight refresh intervals from its last good check, two hours at
-the default 15m; one the catalog drops is dropped at the next refresh.
+the default 15m; one the catalog drops is dropped at the next refresh. The
+same holds when Intel's, AMD's or NVIDIA's services cannot be reached: an
+admitted enclave stays admitted up to the same limit, and no new one is
+admitted until they answer.
+
+The node reaches NVIDIA's RIM service (`rim.attestation.nvidia.com`) and
+OCSP responder (`ocsp.ndis.nvidia.com`) over HTTPS. It fetches each driver
+and VBIOS RIM once per process, and keeps each OCSP answer for the day it is
+valid. Neither service needs a key today. Outside a dstack CVM, a key set in
+`NODE_NVIDIA_ATTESTATION_KEY` is sent to the RIM service. The dstack compose
+does not pass that variable through yet, so if NVIDIA starts requiring a key,
+a release has to add it there.
 
 Per request, the node picks one admitted enclave of the model, seals the body
 to its key, and reads the reply only once it decrypts:

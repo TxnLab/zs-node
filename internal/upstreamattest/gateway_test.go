@@ -596,7 +596,7 @@ func TestGatewayReplicaSample(t *testing.T) {
 }
 
 func TestTinfoilGatewayGate_AppraisesARealReplica(t *testing.T) {
-	doc := loadTinfoilDoc(t, replicaTDXGLM)
+	doc := loadTinfoilDoc(t, replicaHeadedGLM)
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
@@ -615,17 +615,22 @@ func TestTinfoilGatewayGate_AppraisesARealReplica(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.unpinned = srv.Client()
+	pol := replicaPolicy("tinfoil-inference/glm-5-3")
+	pol.noDriverFloor = false
 	g := &TinfoilGatewayGate{
-		Client: c, Policy: replicaPolicy("tinfoil-inference/glm-5-3"), DeclaredModels: []string{"glm-5-3"},
+		Client: c, Policy: pol, DeclaredModels: []string{"glm-5-3"},
 		nonce: func() (string, error) { return doc.Challenge.Nonce, nil },
 	}
-	v, err := g.Run(t.Context(), registryFixtureNow)
+	v, err := g.Run(t.Context(), replicaCapturedAt(replicaHeadedGLM))
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := v.Enclaves[0]
-	if e.Release != "tinfoil-inference/glm-5-3@v0.0.15" ||
-		hex.EncodeToString(e.Key.Bytes()) != "deb46e00e91c4da9049e061b0e6fe2202079ec3eacabd12eb9b3d1ecab58a454" {
+	// The document's hpke-pq key, which wins over its hpke one.
+	keyHash := sha256.Sum256(e.Key.Bytes())
+	if e.Release != "tinfoil-inference/glm-5-3@v0.0.17" ||
+		hex.EncodeToString(keyHash[:]) != "9e2c28ea3fb358747016392a7004e8dfc5c39450a9fbff69063fd1c258871c5f" ||
+		e.GPUs != "4×GB110 driver 595.112.13 VBIOS 97.10.64.00.0C" {
 		t.Fatalf("enclave = %+v", e)
 	}
 }

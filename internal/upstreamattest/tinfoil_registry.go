@@ -91,6 +91,9 @@ type tinfoilBinding struct {
 	want   []byte // REPORT_DATA: our nonce and the sections' hashes
 	cm     []byte // crypto_material, as served
 	cmSum  [sha256.Size]byte
+	de     []byte // device_evidence, as served
+	// nonceHex is ours, which the REPORT_DATA and every GPU's report carry.
+	nonceHex string
 }
 
 func appraiseRegistry(ctx context.Context, doc *TinfoilDocument, b *tinfoilBinding, project string, pol TinfoilPolicy, now time.Time) (*Verdict, error) {
@@ -206,6 +209,19 @@ func appraiseRegistry(ctx context.Context, doc *TinfoilDocument, b *tinfoilBindi
 		return nil, fmt.Errorf("upstreamattest: tinfoil cpu evidence format %q", doc.CPUEvidence.Format)
 	}
 
+	// The GPUs, offline: their reports for our nonce, signed under NVIDIA's
+	// device root, in a mode that keeps the prompt encrypted between them,
+	// on drivers at or above the floor.
+	check := checkNVIDIAGPUs
+	if pol.noDriverFloor {
+		check = checkNVIDIAGPUsAnyDriver
+	}
+	gpus, err := check(b.de, b.nonceHex, now)
+	if err != nil {
+		return nil, err
+	}
+	gpuSummary(gpus, measurements)
+
 	spki, err := tinfoilTLSKey(b.cm)
 	if err != nil {
 		return nil, err
@@ -215,8 +231,20 @@ func appraiseRegistry(ctx context.Context, doc *TinfoilDocument, b *tinfoilBindi
 		return nil, err
 	}
 
-	// 6. The vendor, last: the only network step (AppraiseTinfoil, step 6).
-	if err := vendorCheck(); err != nil {
+	// 6. The vendors, last: the only network steps (AppraiseTinfoil, step
+	// 6). Both run, and a refusal from either outranks an outage at the
+	// other, so neither vendor's outage can stand in for the other's verdict.
+	cpuErr := vendorCheck()
+	gpuErr := errors.New("upstreamattest: no NVIDIA GPU verifier configured")
+	if pol.VerifyGPUs != nil {
+		gpuErr = pol.VerifyGPUs(ctx, gpus, now)
+	}
+	for _, err := range []error{cpuErr, gpuErr} {
+		if err != nil && !unreachable(err) {
+			return nil, err
+		}
+	}
+	if err := errors.Join(cpuErr, gpuErr); err != nil {
 		return nil, err
 	}
 

@@ -294,6 +294,7 @@ func unreachable(err error) bool {
 	return errors.Is(err, ErrUpstreamUnreachable) ||
 		errors.Is(err, ErrChainUnavailable) ||
 		errors.Is(err, ErrSNPCollateralUnavailable) ||
+		errors.Is(err, ErrGPUCollateralUnavailable) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, context.Canceled)
 }

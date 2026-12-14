@@ -8,6 +8,7 @@ package upstreamattest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -61,6 +62,8 @@ func TestLease_AnOutageKeepsTheLeaseAndARefusalRevokesIt(t *testing.T) {
 	}{
 		{"gateway unreachable", ErrUpstreamUnreachable, true},
 		{"Intel PCS unreachable", ErrChainUnavailable, true},
+		{"AMD KDS unreachable", ErrSNPCollateralUnavailable, true},
+		{"NVIDIA's services unreachable", fmt.Errorf("%w: OCSP for %q: status 503", ErrGPUCollateralUnavailable, "BROM"), true},
 		{"our own deadline expired", context.DeadlineExceeded, true},
 		{"shutdown cancelled the refresh", context.Canceled, true},
 
