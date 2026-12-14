@@ -94,8 +94,15 @@ zs-node doctor --config config.yaml --no-chain
 #    so anyone can rebuild the tag and confirm: use release-docker.yml's
 #    settings (SOURCE_DATE_EPOCH, rewrite-timestamp, provenance off) and
 #    BuildKit image in a fresh builder, and for v0.38.0 and earlier run
-#    BuildKit as linux/amd64, like the release runner. Use --image <ref>
-#    instead if this machine cannot reach ghcr.io.
+#    BuildKit as linux/amd64, like the release runner. For releases after
+#    v0.42.0 the digest also carries signed build provenance in Sigstore's public
+#    log. Pin the release workflow and the tag, or any workflow in the repo
+#    passes:
+#      gh attestation verify oci://ghcr.io/txnlab/zs-node@<digest> \
+#        --repo TxnLab/zs-node --deny-self-hosted-runners \
+#        --signer-workflow TxnLab/zs-node/.github/workflows/release-docker.yml \
+#        --source-ref refs/tags/vX.Y.Z
+#    Use --image <ref> instead if this machine cannot reach ghcr.io.
 zs-node tee compose --config config.yaml
 
 #    After a config change, re-run the same command: the block is replaced and

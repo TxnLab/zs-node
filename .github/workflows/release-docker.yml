@@ -212,6 +212,39 @@ jobs:
           # bit-for-bit identical.
           provenance: false
 
+  # Signed build provenance for the pushed index, kept BESIDE the image rather
+  # than in it, so it cannot move the digest the `provenance: false` above keeps
+  # reproducible. The statement (this digest, built from this commit by this
+  # workflow) is logged in Sigstore's public Rekor, since the repo is public,
+  # and stored in the repo's attestations. Rebuilding the tag stays the stronger
+  # check; this is the build-time public record of what CI published. It tells
+  # an image pushed outside this workflow apart only when the verifier pins the
+  # signer workflow and the tag (deploy/dstack/README.md's command does): `--repo`
+  # alone accepts any workflow in this repo that holds `attestations: write`.
+  # actions/attest with no predicate is SLSA build provenance, the same
+  # statement actions/attest-build-provenance (now a wrapper over it) makes.
+  #
+  # Not pushed to the registry: a referrer there would sit next to the release
+  # in GHCR's listing, and nothing reads it that the attestations API doesn't
+  # serve. Its own job, so the job that pushes the image never holds an OIDC
+  # token, and a failure here can't stop the allowlist PR for an image that is
+  # already public.
+  provenance:
+    needs: docker
+    name: Attest build provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.docker.outputs.digest }}
+          push-to-registry: false
+
   # Open the zerosignal pull request that teaches both SDKs (and through them
   # zs-proxy and the browser client) to trust this release. Runs AFTER the
   # image exists, because the image digest is half
