@@ -1,0 +1,125 @@
+<SoftwareIdentity xmlns="http://standards.iso.org/iso/19770/-2/2015/schema.xsd" xmlns:ns0="http://standards.iso.org/iso/19770/-2/2015/schema.xsd" xmlns:ns2="http://www.w3.org/2001/04/xmlenc#sha384" corpus="false" name="GB110" patch="false" supplemental="false" tagId="36b0321086ab35bd1a563fb6ee3bb301cb94c645105b90928e512ef151780547f585d7d04d0855af14f599d9a02eaba5" version="1.0" tagVersion="0">
+    <ns0:Entity name="NVIDIA Corporation" role="softwareCreator tagCreator"/>
+    <ns0:Meta xmlns:ns1="https://trustedcomputinggroup.org/resource/tcg-reference-integrity-manifest-rim-information-model/" colloquialVersion="97.10.64.00.0C" edition="GPU" product="GB110" revision="r1" PayloadType="direct" ns1:BindingSpec="RIMIM" ns1:BindingSpecVersion="1.01" ns1:PlatformManufacturerId="5703" ns1:PlatformManufacturerStr="NVIDIA Corporation" ns1:PlatformModel="GB110" ns1:FirmwareManufacturer="NVIDIA Corporation" ns1:FirmwareManufacturerId="5703"/>
+    <ns0:Payload xmlns:SHA384="http://www.w3.org/2001/04/xmlenc#sha384">
+        <ns0:Resource type="Measurement" index="0" active="True" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_0" size="48"/>
+        <ns0:Resource type="Measurement" index="1" active="True" alternatives="1" ns2:Hash0="013c2f7d0ef8bd7a77f992dd0a694dcb05dea3d2d30ea0cdda6114b78039ed4b52be11f92313f152f8d6fe7d5dd14e39" name="Measurement_1" size="48"/>
+        <ns0:Resource type="Measurement" index="2" active="True" alternatives="1" ns2:Hash0="d60e3a11a01c0ea60a6f71c40167a1b48865e769329c1a951355fb3cfeba85acf0d3a1d0a36d9e80ac33a63df0638020" name="HashedMeasurement_2_FSP" size="48"/>
+        <ns0:Resource type="Measurement" index="3" active="True" alternatives="1" ns2:Hash0="0693f627e9d3c82301f70304276cac5cad424eaeb89a25725a59b5f19aa2312c1ebcff117f5dc136f6eedf1ab5b84fd2" name="Measurement_3" size="48"/>
+        <ns0:Resource type="Measurement" index="4" active="True" alternatives="1" ns2:Hash0="a26fa08197e6615ddb1eb28acf06916403aa706207c8e2ae79202c55c326aecd7e951e8a575dc64bb0af397d84e706cd" name="HashedMeasurement_4_FSP" size="48"/>
+        <ns0:Resource type="Measurement" index="5" active="True" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_5" size="48"/>
+        <ns0:Resource type="Measurement" index="6" active="True" alternatives="2" ns2:Hash0="e028dac89b9e877bf56fc2f74de024c09c17ba5d6b890b340fa5d2fd65b8531b2611fbf9c87bb13b28ff40aca16d97ae" ns2:Hash1="e6908eff96d01c5660a4cf8c115a5b413d78425fb8af06615b8051872eca8a1aad2e06e9c33165b68cf2f3bce00d382e" name="HashedMeasurement_6_FSP" size="48"/>
+        <ns0:Resource type="Measurement" index="7" active="True" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_7" size="48"/>
+        <ns0:Resource type="Measurement" index="8" active="True" alternatives="1" ns2:Hash0="acbcd0dd150b741f0908b224865156df7cb70cec73e04b2e7f1c14a4d627f64cd91209218129d6006e431f098a75cdf5" name="Measurement_8" size="48"/>
+        <ns0:Resource type="Measurement" index="9" active="True" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_9" size="48"/>
+        <ns0:Resource type="Measurement" index="10" active="True" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_10" size="48"/>
+        <ns0:Resource type="Measurement" index="11" active="True" alternatives="1" ns2:Hash0="2ae14676780c0c8763d1b8f8bcbcee37d78d9e57f62593f28c70f71894200ecc49b8387fc953b5fdcdbab33a8fec1c37" name="Measurement_11" size="48"/>
+        <ns0:Resource type="Measurement" index="12" active="True" alternatives="1" ns2:Hash0="1b91911139450ad95dff69e81d9dff0c19d0bfe58e8257d88fe4279d80f66d63622436918174562472a2414abc34f205" name="HashedMeasurement_12_FSP" size="48"/>
+        <ns0:Resource type="Measurement" index="13" active="True" alternatives="1" ns2:Hash0="5fcde7581606de917bd0f70c0b7a5ecf95f8157deaf0b97d9babf49f20a9b35fb27985497fb8831c394cb426c28b60eb" name="HashedMeasurement_13_FSP" size="48"/>
+        <ns0:Resource type="Measurement" index="14" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_14" size="48"/>
+        <ns0:Resource type="Measurement" index="15" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_15" size="48"/>
+        <ns0:Resource type="Measurement" index="16" active="True" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_16" size="48"/>
+        <ns0:Resource type="Measurement" index="17" active="True" alternatives="1" ns2:Hash0="dca8fd34ccde454c3ce5534259eb9e29a38afc806013ce9b7035a844ead6fc5fe4a46db868f2a158f4466e18a55e53a0" name="HashedMeasurement_17_FSP" size="48"/>
+        <ns0:Resource type="Measurement" index="18" active="True" alternatives="1" ns2:Hash0="5cdb8fc7a31cdbf1529ca748665b70b0664f001635ff98e2661fa7b4b53a903a9e5f2510781aa656a6832f4ca29a9278" name="Measurement_18" size="48"/>
+        <ns0:Resource type="Measurement" index="19" active="True" alternatives="2" ns2:Hash0="f85823009006c016bdcdeade569f527521f9b3d36589f521429e4f2c1f16169d3e2efedf29bd3e776d8c96128f7de3f6" ns2:Hash1="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_19" size="48"/>
+        <ns0:Resource type="Measurement" index="20" active="True" alternatives="2" ns2:Hash0="9963ba7885269c987637cd8ead7c0b9302a6b7e56ede3aa0c022c3b1aa6932150c05a8fbc119d2e9d55b2f13867daf24" ns2:Hash1="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_20" size="48"/>
+        <ns0:Resource type="Measurement" index="21" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_21" size="48"/>
+        <ns0:Resource type="Measurement" index="22" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_22" size="48"/>
+        <ns0:Resource type="Measurement" index="23" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_23" size="48"/>
+        <ns0:Resource type="Measurement" index="24" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_24" size="48"/>
+        <ns0:Resource type="Measurement" index="25" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_25" size="48"/>
+        <ns0:Resource type="Measurement" index="26" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_26" size="48"/>
+        <ns0:Resource type="Measurement" index="27" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_27" size="48"/>
+        <ns0:Resource type="Measurement" index="28" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_28" size="48"/>
+        <ns0:Resource type="Measurement" index="29" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_29" size="48"/>
+        <ns0:Resource type="Measurement" index="30" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_30" size="48"/>
+        <ns0:Resource type="Measurement" index="31" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_31" size="48"/>
+        <ns0:Resource type="Measurement" index="32" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_32" size="48"/>
+        <ns0:Resource type="Measurement" index="33" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_33" size="48"/>
+        <ns0:Resource type="Measurement" index="34" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_34" size="48"/>
+        <ns0:Resource type="Measurement" index="35" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_35" size="48"/>
+        <ns0:Resource type="Measurement" index="36" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_36" size="48"/>
+        <ns0:Resource type="Measurement" index="37" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_37" size="48"/>
+        <ns0:Resource type="Measurement" index="38" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_38" size="48"/>
+        <ns0:Resource type="Measurement" index="39" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_39" size="48"/>
+        <ns0:Resource type="Measurement" index="40" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_40" size="48"/>
+        <ns0:Resource type="Measurement" index="41" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_41" size="48"/>
+        <ns0:Resource type="Measurement" index="42" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_42" size="48"/>
+        <ns0:Resource type="Measurement" index="43" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_43" size="48"/>
+        <ns0:Resource type="Measurement" index="44" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_44" size="48"/>
+        <ns0:Resource type="Measurement" index="45" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_45" size="48"/>
+        <ns0:Resource type="Measurement" index="46" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_46" size="48"/>
+        <ns0:Resource type="Measurement" index="47" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_47" size="48"/>
+        <ns0:Resource type="Measurement" index="48" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_48" size="48"/>
+        <ns0:Resource type="Measurement" index="49" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_49" size="48"/>
+        <ns0:Resource type="Measurement" index="50" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_50" size="48"/>
+        <ns0:Resource type="Measurement" index="51" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_51" size="48"/>
+        <ns0:Resource type="Measurement" index="52" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_52" size="48"/>
+        <ns0:Resource type="Measurement" index="53" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_53" size="48"/>
+        <ns0:Resource type="Measurement" index="54" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_54" size="48"/>
+        <ns0:Resource type="Measurement" index="55" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_55" size="48"/>
+        <ns0:Resource type="Measurement" index="56" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_56" size="48"/>
+        <ns0:Resource type="Measurement" index="57" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_57" size="48"/>
+        <ns0:Resource type="Measurement" index="58" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_58" size="48"/>
+        <ns0:Resource type="Measurement" index="59" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_59" size="48"/>
+        <ns0:Resource type="Measurement" index="60" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_60" size="48"/>
+        <ns0:Resource type="Measurement" index="61" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_61" size="48"/>
+        <ns0:Resource type="Measurement" index="62" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_62" size="48"/>
+        <ns0:Resource type="Measurement" index="63" active="False" alternatives="1" ns2:Hash0="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" name="Measurement_63" size="48"/>
+    </ns0:Payload>
+<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2006/12/xml-c14n11"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384"/><ds:Reference URI=""><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/2006/12/xml-c14n11"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#sha384"/><ds:DigestValue>uj9m1eIWcEV8QnXdmSKVZ+eWEVDDQLS9H7L6CIac/BNQfWhwD66GM66l32hEQXvR</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>z9M9dEZirr/jNxkJwPScSe/y8YhA1/byGBePU+Ex1j7QeM5BwQerc1L3R0tt2nDX7zHjzeoNI7sgpZL7jjh5KdehygVDmpdMCv+3wY45K9ohidHk8IkBNAvH7wu/QkCK</ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>MIICjzCCAhSgAwIBAgIUIEhsi7Wg2fDewkuoxCjqeZpuavYwCgYIKoZIzj0EAwMw
+TzELMAkGA1UEBhMCVVMxDzANBgNVBAoMBk5WSURJQTEvMC0GA1UEAwwmTlZJRElB
+IFJlZmVyZW5jZSBWYWx1ZSBMMyBHQjExMC1DQyAwMDEwHhcNMjYwNDIyMjEwNTUy
+WhcNMjgwNDIxMjEwNTUyWjBlMQswCQYDVQQGEwJVUzELMAkGA1UECAwCQ0ExFDAS
+BgNVBAcMC1NhbnRhIENsYXJhMRswGQYDVQQKDBJOVklESUEgQ29ycG9yYXRpb24x
+FjAUBgNVBAMMDVJJTSBMNCBTaWduZXIwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAQT
+iYheWt+MoR3xqYsiUuZrhP+0Tk8vVG7CX5vvr70skXwn72dolX2off3zFZW3KE7T
+ueoxwyQrMu/COCGqtVScZzmnZO/3avKPcCbZFa95LWFHPmPVnCwxMKIiXyH7klmj
+gZowgZcwHQYDVR0OBBYEFPv8r/0Cp8syRlqAkw6LfE/uzCBuMB8GA1UdIwQYMBaA
+FCnLsjWoJNlGETAx5pSivDATPIgJMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQD
+AgeAMDcGCCsGAQUFBwEBBCswKTAnBggrBgEFBQcwAYYbaHR0cDovL29jc3AubmRp
+cy5udmlkaWEuY29tMAoGCCqGSM49BAMDA2kAMGYCMQC/fHw1jPemZTJ0+C0pl8n/
+/R+lxcdkmqcS8Uc0Y414Obvfv4BIOmWSvMeRasNAkzECMQDVGKhFN7XcpXK/2Gyv
+rm+BONj2AOovsRmdoWlNGh/YAaT9LEtP73mlBeMxgsWKqVw=
+</ds:X509Certificate><ds:X509Certificate>MIICfDCCAgGgAwIBAgIUXGJKsFPEdMpOKOSkh1ltzD9yeB8wCgYIKoZIzj0EAwMw
+TDELMAkGA1UEBhMCVVMxDzANBgNVBAoMBk5WSURJQTEsMCoGA1UEAwwjTlZJRElB
+IFJlZmVyZW5jZSBWYWx1ZSBHQjFYWCBDQSAwMDEwHhcNMjUxMTA3MDAwMDAwWhcN
+MzUxMTA3MjM1OTU5WjBPMQswCQYDVQQGEwJVUzEPMA0GA1UECgwGTlZJRElBMS8w
+LQYDVQQDDCZOVklESUEgUmVmZXJlbmNlIFZhbHVlIEwzIEdCMTEwLUNDIDAwMTB2
+MBAGByqGSM49AgEGBSuBBAAiA2IABO9s1kIdyH+wrvmNm5JazRZh6J1NWjeoISRi
+rPUGfHc9y/RiGNa2nPPFvCqDL9GnPHrdoWJgzjUi5MvadFI4VMrq2vBrTO3EkRtz
+JgzuHaHVyAy+pB/1xAtmv52fSZHrvaOBoDCBnTAdBgNVHQ4EFgQUKcuyNagk2UYR
+MDHmlKK8MBM8iAkwHwYDVR0jBBgwFoAUFThtr5Swr+O9h3Xm0OuEedqt0zcwEgYD
+VR0TAQH/BAgwBgEB/wIBADAOBgNVHQ8BAf8EBAMCAQYwNwYIKwYBBQUHAQEEKzAp
+MCcGCCsGAQUFBzABhhtodHRwOi8vb2NzcC5uZGlzLm52aWRpYS5jb20wCgYIKoZI
+zj0EAwMDaQAwZgIxAMoABQxxM9Pw35UKARcygf6kVjVk0OOb8bAB4enG0aQzNled
+IYPKypvCVTgLe0tp+QIxAIBegrvkG/pt7T6VIOyiQG4Q15NWO0/Q6wJP5ItT+JF1
+KnMyCvpVWQUrUhmdEwgv8g==
+</ds:X509Certificate><ds:X509Certificate>MIICtTCCAjugAwIBAgIUUzBHMVS/sRSGG+93AIumoMC6x0YwCgYIKoZIzj0EAwMw
+RTELMAkGA1UEBhMCVVMxDzANBgNVBAoMBk5WSURJQTElMCMGA1UEAwwcTlZJRElB
+IENvUklNIHNpZ25pbmcgUm9vdCBDQTAeFw0yNDEyMTkwMDAwMDBaFw0zOTEyMTky
+MzU5NTlaMEwxCzAJBgNVBAYTAlVTMQ8wDQYDVQQKDAZOVklESUExLDAqBgNVBAMM
+I05WSURJQSBSZWZlcmVuY2UgVmFsdWUgR0IxWFggQ0EgMDAxMHYwEAYHKoZIzj0C
+AQYFK4EEACIDYgAErzQfvaGZsEo2yBlUaQIxhUkj3OEA/p/6PgICDKcQZ481dL4E
+mSeXhGjwXOtGAd7wtbm+8NURV32Ut2LCyOaquTHYZPGI9uH+OhAmYTgLD7z/9eJD
+Y8HdrhavEosoti5uo4HkMIHhMB0GA1UdDgQWBBQVOG2vlLCv472HdebQ64R52q3T
+NzAfBgNVHSMEGDAWgBSlpes48rhkMCTTwMGySfn3jN5mMDASBgNVHRMBAf8ECDAG
+AQH/AgEBMA4GA1UdDwEB/wQEAwIBBjBCBgNVHR8EOzA5MDegNaAzhjFodHRwOi8v
+Y3JsLm5kaXMubnZpZGlhLmNvbS9jcmwtY29yaW0vbDEtY29yaW0uY3JsMDcGCCsG
+AQUFBwEBBCswKTAnBggrBgEFBQcwAYYbaHR0cDovL29jc3AubmRpcy5udmlkaWEu
+Y29tMAoGCCqGSM49BAMDA2gAMGUCMQDZXM27fygx/b13llTk0xAVN9bEiaQpn7iq
+LzPFalpdBV4mI0GCJ7rwWgHT5dJQVjECMHw40RZTd/pLiNfaqc5PRR34H8Qhb520
+McJ+Q6VeJhDWC4tqYSCTh1s4j+3Z/A6pkg==
+</ds:X509Certificate><ds:X509Certificate>MIICKTCCAbCgAwIBAgIQRdrjoA5QN73fh1N17LXicDAKBggqhkjOPQQDAzBFMQsw
+CQYDVQQGEwJVUzEPMA0GA1UECgwGTlZJRElBMSUwIwYDVQQDDBxOVklESUEgQ29S
+SU0gc2lnbmluZyBSb290IENBMCAXDTIzMDMxNjE1MzczNFoYDzIwNTMwMzA4MTUz
+NzM0WjBFMQswCQYDVQQGEwJVUzEPMA0GA1UECgwGTlZJRElBMSUwIwYDVQQDDBxO
+VklESUEgQ29SSU0gc2lnbmluZyBSb290IENBMHYwEAYHKoZIzj0CAQYFK4EEACID
+YgAEuECyi9vNM+Iw2lfUzyBldHAwaC1HF7TCgp12QcEyUTm3Tagxwr48d55+K2VI
+lWYIDk7NlAIQdcV/Ff7euGLI+Qauj93HsSI4WX298PpW54RTgz9tC+Q684caR/BX
+WEeZo2MwYTAdBgNVHQ4EFgQUpaXrOPK4ZDAk08DBskn594zeZjAwHwYDVR0jBBgw
+FoAUpaXrOPK4ZDAk08DBskn594zeZjAwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8B
+Af8EBAMCAQYwCgYIKoZIzj0EAwMDZwAwZAIwHGDyscDP6ihHqRvZlI3eqZ4YkvjE
+1duaN84tAHRVgxVMvNrp5Tnom3idHYGW/dskAjATvjIx6VzHm/4e2GiZAyZEIUBD
+OKPzp5ei/A0iUZpdvngenDwV8Qa/wGdiTmJ7Bp4=
+</ds:X509Certificate></ds:X509Data></ds:KeyInfo></ds:Signature></SoftwareIdentity>

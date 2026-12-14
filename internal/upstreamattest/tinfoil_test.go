@@ -239,6 +239,9 @@ func TestAppraiseTinfoil_RouterRefusals(t *testing.T) {
 		{name: "device_evidence swapped", edit: func(t *testing.T, d *TinfoilDocument) {
 			d.DeviceEvidence = base64.StdEncoding.EncodeToString([]byte(`{"items":[]}`))
 		}, want: "does not commit to our nonce"},
+		{name: "device_evidence that is not base64", edit: func(t *testing.T, d *TinfoilDocument) {
+			d.DeviceEvidence = "AAAA!!"
+		}, want: "device_evidence"},
 		{name: "a debug guest", edit: func(t *testing.T, d *TinfoilDocument) {
 			editReport(t, d, func(r []byte) { r[snpPolicyOff+snpPolicyDebugBit/8] |= 1 << (snpPolicyDebugBit % 8) })
 		}, want: "permits debug"},

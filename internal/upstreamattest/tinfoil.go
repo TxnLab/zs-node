@@ -226,6 +226,12 @@ type TinfoilPolicy struct {
 	// a Turin enclave.
 	VerifyTurin func(ctx context.Context, report []byte, e SNPEndorsement, now time.Time) error
 
+	// VerifyGPUs checks a registry enclave's GPUs against NVIDIA's signed
+	// reference values and revocation status. NewNVIDIAVerifier in
+	// production; nil refuses every registry enclave, since every one runs
+	// the model on GPUs.
+	VerifyGPUs func(ctx context.Context, gpus []*NVIDIAGPU, now time.Time) error
+
 	// codeRepo overrides TinfoilRouterRepo, so the replay tests can run
 	// the same appraisal over a captured model-enclave document. No
 	// production construction site sets it.
@@ -236,6 +242,12 @@ type TinfoilPolicy struct {
 
 	// registry overrides the pinned registry trust, for tests only.
 	registry *registryTrust
+
+	// noDriverFloor skips nvDriverFloors, for tests only: most appraisal
+	// tests read values off the 2026-12-10 fixtures, whose driver is below
+	// the floor. Unexported, so the zero value, the floor, is all a caller
+	// outside this package can build.
+	noDriverFloor bool
 }
 
 // SNPEndorsement is the VCEK and its chain as the document carries them.
@@ -423,7 +435,7 @@ func bindTinfoilDocument(doc *TinfoilDocument, nonceHex string) (*tinfoilBinding
 	if err != nil {
 		return nil, fmt.Errorf("upstreamattest: tinfoil cpu report: %w", err)
 	}
-	return &tinfoilBinding{report: report, want: want, cm: cm, cmSum: cmSum}, nil
+	return &tinfoilBinding{report: report, want: want, cm: cm, cmSum: cmSum, de: de, nonceHex: nonceHex}, nil
 }
 
 // checkTinfoilSNP is the offline half of the SEV-SNP check, and returns the

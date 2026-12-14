@@ -450,21 +450,24 @@ func TestGatewayReport_AsksTheGatesSample(t *testing.T) {
 }
 
 // Real relayed documents, read the way init reads them: the TDX and the
-// SNP-7 Turin hosts pass, the SNP-5 one is refused, and a body that is not a
-// document is a fetch failure, not a refusal.
+// SNP-7 Turin hosts pass, the SNP-5 one and a GPU driver below the floor are
+// refused, and a body that is not a document is a fetch failure, not a
+// refusal.
 func TestEnclavePlatformRefusal(t *testing.T) {
 	td := filepath.Join("..", "upstreamattest", "testdata")
 	for file, refused := range map[string]bool{
-		"tinfoil_replica_tdx_glm-5-3_2026-12-10.json":           false,
-		"tinfoil_replica_snp_turin7_gemma4-31b_2026-12-10.json": false,
+		"tinfoil_replica_tdx_glm-5-3_2026-12-14.json":           false,
+		"tinfoil_replica_snp_turin7_gemma4-31b_2026-12-14.json": false,
 		"tinfoil_replica_snp_turin_glm-5-3_2026-12-10.json":     true,
+		"tinfoil_replica_tdx_glm-5-3_2026-12-10.json":           true, // driver 595.71.05
 	} {
 		body, err := os.ReadFile(filepath.Join(td, file))
 		if err != nil {
 			t.Fatal(err)
 		}
 		refusal, err := enclavePlatformRefusal(body)
-		if err != nil || (refusal != nil) != refused || (refused && !errors.Is(refusal, upstreamattest.ErrTinfoilPlatformUnsupported)) {
+		if err != nil || (refusal != nil) != refused || (refused && !errors.Is(refusal, upstreamattest.ErrTinfoilPlatformUnsupported)) ||
+			(strings.Contains(file, "tdx_glm-5-3_2026-12-10") && !strings.Contains(refusal.Error(), "below the branch's floor")) {
 			t.Errorf("%s: refusal %v, err %v", file, refusal, err)
 		}
 	}

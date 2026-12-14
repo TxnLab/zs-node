@@ -50,27 +50,49 @@ import (
 	"github.com/TxnLab/zs-node/internal/upstreamattest"
 )
 
-// diffNow is the instant both verifiers judge at: when the documents were
-// captured, so every approval is within its week.
-var diffNow = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+// Both verifiers judge a document at the instant it was captured, so every
+// approval is within its week.
+var (
+	capturedDec10 = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	capturedDec14 = time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
+)
 
 type captured struct {
 	name, project, path string
+	now                 time.Time
 }
 
 func capturedDocs(t *testing.T) []captured {
 	t.Helper()
 	dir := os.Getenv("TINFOILDIFF_DIR")
+	// A capture directory is judged at its own instant (TINFOILDIFF_NOW,
+	// RFC 3339), which is required: any other instant reads its approvals as
+	// future-dated or expired, and both verifiers refuse everything.
+	var now time.Time
+	switch s := os.Getenv("TINFOILDIFF_NOW"); {
+	case dir == "" && s != "":
+		t.Fatal("TINFOILDIFF_NOW applies only to a TINFOILDIFF_DIR capture")
+	case dir != "" && s == "":
+		t.Fatal("TINFOILDIFF_DIR needs TINFOILDIFF_NOW, the capture's instant")
+	case dir != "":
+		var err error
+		if now, err = time.Parse(time.RFC3339, s); err != nil {
+			t.Fatalf("TINFOILDIFF_NOW: %v", err)
+		}
+	}
 	if dir == "" {
 		td, err := filepath.Abs(filepath.Join("..", "testdata"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return []captured{
-			{"glm-5-3", "tinfoil-inference/glm-5-3", filepath.Join(td, "tinfoil_replica_tdx_glm-5-3_2026-12-10.json")},
-			{"gpt-oss-120b", "tinfoil-inference/gpt-oss-120b", filepath.Join(td, "tinfoil_replica_tdx_gpt-oss-120b_2026-12-10.json")},
-			{"glm-5-3 turin", "tinfoil-inference/glm-5-3", filepath.Join(td, "tinfoil_replica_snp_turin_glm-5-3_2026-12-10.json")},
-			{"gemma4-31b turin", "tinfoil-inference/gemma4-31b", filepath.Join(td, "tinfoil_replica_snp_turin7_gemma4-31b_2026-12-10.json")},
+			{"glm-5-3", "tinfoil-inference/glm-5-3", filepath.Join(td, "tinfoil_replica_tdx_glm-5-3_2026-12-10.json"), capturedDec10},
+			{"gpt-oss-120b", "tinfoil-inference/gpt-oss-120b", filepath.Join(td, "tinfoil_replica_tdx_gpt-oss-120b_2026-12-10.json"), capturedDec10},
+			{"glm-5-3 turin", "tinfoil-inference/glm-5-3", filepath.Join(td, "tinfoil_replica_snp_turin_glm-5-3_2026-12-10.json"), capturedDec10},
+			{"gemma4-31b turin", "tinfoil-inference/gemma4-31b", filepath.Join(td, "tinfoil_replica_snp_turin7_gemma4-31b_2026-12-10.json"), capturedDec10},
+			{"glm-5-3 headed GPU report", "tinfoil-inference/glm-5-3", filepath.Join(td, "tinfoil_replica_tdx_glm-5-3_2026-12-14.json"), capturedDec14},
+			{"gpt-oss-120b headed GPU report", "tinfoil-inference/gpt-oss-120b", filepath.Join(td, "tinfoil_replica_tdx_gpt-oss-120b_2026-12-14.json"), capturedDec14},
+			{"gemma4-31b turin headed GPU report", "tinfoil-inference/gemma4-31b", filepath.Join(td, "tinfoil_replica_snp_turin7_gemma4-31b_2026-12-14.json"), capturedDec14},
 		}
 	}
 	var catalog map[string]struct {
@@ -96,7 +118,7 @@ func capturedDocs(t *testing.T) []captured {
 		if !ok || entry.Project == "" {
 			t.Fatalf("%s: catalog names no project for %q", base, model)
 		}
-		out = append(out, captured{name: strings.TrimSuffix(base, ".json"), project: entry.Project, path: f})
+		out = append(out, captured{name: strings.TrimSuffix(base, ".json"), project: entry.Project, path: f, now: now})
 	}
 	if len(out) == 0 {
 		t.Fatalf("no documents in %s", dir)
@@ -120,7 +142,7 @@ type theirResult struct {
 	PlatformTag  string `json:"platform_tag"`
 }
 
-// runTheirs builds ./theirs and runs it over docs.
+// runTheirs builds ./theirs and runs it over docs, once per capture instant.
 func runTheirs(t *testing.T, docs []captured) map[string]theirResult {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "theirs")
@@ -129,29 +151,35 @@ func runTheirs(t *testing.T, docs []captured) map[string]theirResult {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build theirs: %v\n%s", err, out)
 	}
-	var in bytes.Buffer
-	enc := json.NewEncoder(&in)
+	byNow := map[time.Time][]captured{}
 	for _, d := range docs {
-		_ = enc.Encode(map[string]string{"file": d.path, "project": d.project})
-	}
-	cmd := exec.Command(bin, "-now", diffNow.Format(time.RFC3339))
-	cmd.Stdin = &in
-	cmd.Env = append(os.Environ(), "GOLANG_PROTOBUF_REGISTRATION_CONFLICT=warn")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("theirs: %v\n%s", err, stderr.String())
+		byNow[d.now] = append(byNow[d.now], d)
 	}
 	results := map[string]theirResult{}
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(nil, 1<<20)
-	for sc.Scan() {
-		var r theirResult
-		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
-			t.Fatal(err)
+	for now, group := range byNow {
+		var in bytes.Buffer
+		enc := json.NewEncoder(&in)
+		for _, d := range group {
+			_ = enc.Encode(map[string]string{"file": d.path, "project": d.project})
 		}
-		results[r.File] = r
+		cmd := exec.Command(bin, "-now", now.Format(time.RFC3339))
+		cmd.Stdin = &in
+		cmd.Env = append(os.Environ(), "GOLANG_PROTOBUF_REGISTRATION_CONFLICT=warn")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("theirs: %v\n%s", err, stderr.String())
+		}
+		sc := bufio.NewScanner(bytes.NewReader(out))
+		sc.Buffer(nil, 1<<20)
+		for sc.Scan() {
+			var r theirResult
+			if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+				t.Fatal(err)
+			}
+			results[r.File] = r
+		}
 	}
 	if len(results) != len(docs) {
 		t.Fatalf("theirs answered %d of %d documents", len(results), len(docs))
@@ -160,6 +188,13 @@ func runTheirs(t *testing.T, docs []captured) map[string]theirResult {
 }
 
 func passTDX(context.Context, []byte) error { return nil }
+
+// passGPUs stands in for NVIDIA's services, whose OCSP answers postdate any
+// capture. The offline GPU check (chain, signature, FWID, mode) still runs.
+// tinfoil-go checks none of it, so a refusal there is ours alone, and it
+// fails the run: every GPU behind Tinfoil has passed so far, and a refusal
+// of all of them is what an unread NVIDIA format change looks like.
+func passGPUs(context.Context, []*upstreamattest.NVIDIAGPU, time.Time) error { return nil }
 
 // carriedTurin is our Turin check with the document's own CRL served in place
 // of AMD's KDS: the VCEK, its binding to the report and the signature all
@@ -189,7 +224,7 @@ func carriedTurin(t *testing.T, doc *upstreamattest.TinfoilDocument) func(contex
 func TestDifferential_RegistryReplicas(t *testing.T) {
 	docs := capturedDocs(t)
 	theirs := runTheirs(t, docs)
-	var agreedAdmit, agreedRefuse, oursFloor int
+	var agreedAdmit, agreedRefuse, oursFloor, oursDriver, oursGPU int
 	for _, c := range docs {
 		t.Run(c.name, func(t *testing.T) {
 			raw, err := os.ReadFile(c.path)
@@ -201,14 +236,22 @@ func TestDifferential_RegistryReplicas(t *testing.T) {
 				t.Fatal(err)
 			}
 			th := theirs[c.path]
-			pol := upstreamattest.TinfoilPolicy{ModelRepos: []string{c.project}, VerifyTDX: passTDX, VerifyTurin: carriedTurin(t, &doc)}
-			ours, ourErr := upstreamattest.AppraiseTinfoilReplica(t.Context(), &doc, doc.Challenge.Nonce, c.project, pol, diffNow)
+			pol := upstreamattest.TinfoilPolicy{ModelRepos: []string{c.project}, VerifyTDX: passTDX, VerifyTurin: carriedTurin(t, &doc), VerifyGPUs: passGPUs}
+			ours, ourErr := upstreamattest.AppraiseTinfoilReplica(t.Context(), &doc, doc.Challenge.Nonce, c.project, pol, c.now)
 
 			snp := strings.Contains(doc.CPUEvidence.Format, "sev-snp")
 			switch {
 			case snp && th.Err == "" && ourErr != nil && strings.Contains(ourErr.Error(), "is below the floor"):
 				oursFloor++
 				t.Logf("Turin below our firmware floor, which tinfoil-go's is under: %v", ourErr)
+				return
+			case th.Err == "" && ourErr != nil && strings.Contains(ourErr.Error(), "below the branch's floor"):
+				oursDriver++
+				t.Logf("GPU driver below our floor; tinfoil-go has none: %v", ourErr)
+				return
+			case th.Err == "" && ourErr != nil && (strings.Contains(ourErr.Error(), "tinfoil GPU") || strings.Contains(ourErr.Error(), "device evidence")):
+				oursGPU++
+				t.Errorf("GPU evidence we refuse, which tinfoil-go does not check: %v", ourErr)
 				return
 			case th.Err != "" && ourErr != nil:
 				agreedRefuse++
@@ -261,5 +304,19 @@ func TestDifferential_RegistryReplicas(t *testing.T) {
 			}
 		})
 	}
-	t.Logf("agree: %d admitted, %d refused; Turin below our floor only: %d", agreedAdmit, agreedRefuse, oursFloor)
+	t.Logf("agree: %d admitted, %d refused; Turin below our floor only: %d; GPU driver below our floor only: %d; GPU evidence refused by us only: %d", agreedAdmit, agreedRefuse, oursFloor, oursDriver, oursGPU)
+	// A document both verifiers refuse exercises neither one's later checks,
+	// so a run whose admissions vanish proves nothing. The bundled fixtures
+	// are pinned exactly: the SNP-5 glm-5-3 one is below our Turin floor, the
+	// other 2026-12-10 ones below our driver floor (595.71.05), and the
+	// 2026-12-14 ones pass both. A document refused on the floor stops there,
+	// so only the 2026-12-14 ones are compared field by field (config, keys,
+	// measurement, runtime, platform).
+	if os.Getenv("TINFOILDIFF_DIR") == "" {
+		if agreedAdmit != 3 || agreedRefuse != 0 || oursFloor != 1 || oursDriver != 3 {
+			t.Errorf("fixtures: %d admitted, %d refused, %d below the Turin floor, %d below the driver floor; want 3, 0, 1, 3", agreedAdmit, agreedRefuse, oursFloor, oursDriver)
+		}
+	} else if agreedAdmit == 0 {
+		t.Error("both verifiers admitted nothing in the capture")
+	}
 }
