@@ -229,15 +229,19 @@ func checkPerPayerCache(t *testing.T, p llm.Provider) {
 }
 
 // liveGatewayModels are the gateway's chat models with a replica the node
-// admits, and their config-registry projects. kimi-k3-1-pro runs only on
-// Turin hosts below the firmware floor (SNP 5 and 6, 2026-12-14), so a node
-// declaring it would not boot.
+// admits, and their config-registry projects. kimi-k3-1-pro and
+// inkling-2-small each serve from only some of their hosts: on 2026-12-14
+// four of Kimi's six and one of inkling's two were below the Turin firmware
+// floor. Whether the gateway routes to the admitted ones is what
+// every_model_serves_conversations asks.
 var liveGatewayModels = map[string]string{
 	"deepseek-v4-1-flash": "tinfoil-inference/deepseek-v4-1-flash",
 	"glm-5-3":             "tinfoil-inference/glm-5-3",
 	"gpt-oss-120b":        "tinfoil-inference/gpt-oss-120b",
 	"gemma4-31b":          "tinfoil-inference/gemma4-31b",
 	"llama3-3-70b":        "tinfoil-inference/llama3-3-70b",
+	"kimi-k3-1-pro":       "tinfoil-inference/kimi-k3-1-pro",
+	"inkling-2-small":     "tinfoil-inference/inkling-2-small",
 }
 
 const liveGatewayBase = "https://inference-gateway.tinfoil.sh/v1"
