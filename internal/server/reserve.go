@@ -257,11 +257,17 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 	// Seen-recipient replay guard — only for a verified signature (a signed
 	// body is the replayable credential; an unsigned transition-period reserve
 	// is trivially forgeable, so replaying it buys nothing). Claim the nonce
-	// now, right after the successful verify; the claim is released on any
-	// bail-out before the slot is reserved and committed once it is, so a
-	// 429/500 never consumes it (record-on-success). A serial or concurrent
-	// duplicate is refused 409.
+	// now, right after the successful verify; the claim is committed once the
+	// slot is reserved, or by a refusal that strikes the payer, and released on
+	// any other bail-out. A serial or concurrent duplicate is refused 409.
 	replayCommitted := false
+	// strike commits the nonce first: left free, a relay could replay the one
+	// refused body for its whole signature window and strike the payer each time.
+	strike := func(record func(string)) {
+		s.replayGuard.commit(req.ProxyRecipient)
+		replayCommitted = true
+		record(req.PayerAddr)
+	}
 	if sigVerified {
 		if !s.replayGuard.tryClaim(req.ProxyRecipient) {
 			writeOpenAIError(w, http.StatusConflict, "invalid_request_error", "reserve_replayed",
@@ -716,7 +722,7 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 			// hits this occasionally (it decays), but repeated not-opted-in
 			// probing is a cheap sybil signal.
 			if s.penaltyBox != nil && sigVerified {
-				s.penaltyBox.RecordNotOptedIn(req.PayerAddr)
+				strike(s.penaltyBox.RecordNotOptedIn)
 			}
 			writeOpenAIError(w, http.StatusForbidden, "invalid_request_error", "payer_not_opted_in",
 				"payer has no prepaid-pool opt-in in the escrow app; deposit before reserving")
@@ -746,7 +752,7 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 			// The not-opted-in strike, for the same reason: a real payer
 			// creating its account hits this once, a prober repeatedly.
 			if s.penaltyBox != nil && sigVerified {
-				s.penaltyBox.RecordNotOptedIn(req.PayerAddr)
+				strike(s.penaltyBox.RecordNotOptedIn)
 			}
 			writeOpenAIError(w, http.StatusForbidden, "invalid_request_error", "payer_usdc_account_unusable",
 				"payer's USDC token account is missing, frozen, or not of the escrow's mint; create or thaw it before reserving")
@@ -943,7 +949,7 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 			// Penalty box: a medium-weight strike — a sustained attempt to exceed
 			// a fair share. Decays, so a legitimate bursty payer isn't banned.
 			if s.penaltyBox != nil && sigVerified {
-				s.penaltyBox.RecordSlotCapTrip(req.PayerAddr)
+				strike(s.penaltyBox.RecordSlotCapTrip)
 			}
 			w.Header().Set("Retry-After", strconv.FormatFloat(capacityRetryAfter.Seconds(), 'f', 0, 64))
 			writeOpenAIError(w, http.StatusTooManyRequests, "invalid_request_error", transient.BusyCodePayerSlotCap,

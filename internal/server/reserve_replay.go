@@ -25,13 +25,12 @@ import (
 // cross-node case is closed by the signature's (operator_id, node_id) target
 // binding.
 //
-// Lifecycle is two-phase so a failed reservation never consumes the nonce
-// (SPEC.md: "record only on a successful slot reservation"; a 401/415/429/500
-// must not record):
+// Lifecycle is two-phase so a failed reservation doesn't consume the nonce,
+// unless it struck the payer (SPEC.md § 3a "Replay set"):
 //
 //	tryClaim → pending   (right after a successful Verify)
-//	commit   → committed (right after s.tickets.Reserve succeeds)
-//	release  → removed   (any bail-out between claim and commit — e.g. a 429)
+//	commit   → committed (s.tickets.Reserve succeeded, or a refusal struck the payer)
+//	release  → removed   (any other bail-out, e.g. a 429 no_capacity)
 //
 // A pending claim also blocks a concurrent duplicate (both a serial and a
 // burst replay are refused), which a bare check-then-record would let slip

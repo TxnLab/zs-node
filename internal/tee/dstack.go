@@ -85,24 +85,29 @@ func (p *DstackProvider) attestedModels() []inject.ModelEntry {
 	return p.aux.Models()
 }
 
-// CatalogChanged implements CatalogWatcher. It compares H_app of the
-// catalog a mint would attest now with H_app of the bundle's app_models.
+// CatalogChanged implements CatalogWatcher. It compares H_app and H_upstream
+// of what a mint would attest now with those of the bundle.
 //
-// An unhashable live catalog reports true. The mint then fails on the same
-// catalog, the refresher logs the error and retries every failureRetryBase,
+// The upstream block is compared because the quote signs it. A re-appraisal
+// that admits other enclaves, or a lease that ends, would otherwise leave the
+// signed block naming a set this node no longer seals to until the next key
+// rotation. H_upstream leaves out the block's timestamps, so a re-appraisal
+// that changes nothing mints nothing.
+//
+// A live value that cannot be hashed reports true. The mint then fails on the
+// same value, the refresher logs the error and retries every failureRetryBase,
 // and catalogRemintDue stops polling while the failure stands. Reporting
 // false would keep the old bundle with nothing logged until the next key
 // rotation.
 func (p *DstackProvider) CatalogChanged(b inject.TEEEvidenceBundle) bool {
-	live, err := attest.HApp(p.attestedModels())
-	if err != nil {
-		return true
-	}
-	signed, err := attest.HApp(b.AppModels)
-	if err != nil {
-		return true
-	}
-	return live != signed
+	return hashChanged(attest.HApp, p.attestedModels(), b.AppModels) ||
+		hashChanged(attest.HUpstream, p.upstreamAttestation(), b.UpstreamAttestation)
+}
+
+func hashChanged[T any](hash func(T) ([32]byte, error), live, signed T) bool {
+	l, lerr := hash(live)
+	s, serr := hash(signed)
+	return lerr != nil || serr != nil || l != s
 }
 
 // DstackProvider mints TEE evidence inside a dstack-managed Intel TDX
@@ -596,7 +601,19 @@ func (p *DstackProvider) mint(ctx context.Context, nonce *[32]byte) (inject.TEEE
 			"cannot measure this node's posture: %w — the aux binding would commit to a "+
 				"posture no verifier can reproduce", err)
 	}
-	aux := attest.AuxBinding(p.aux.NodeID, hApp, hPosture, nonce)
+	// Read once per mint, for the same reason, and never captured at
+	// construction: the lease is re-appraised on its own cadence and can be
+	// revoked, and its enclaves and carve_outs change with the upstream's
+	// deployment. A boot snapshot would go on advertising the concessions of
+	// a gateway that is no longer there.
+	upstream := p.upstreamAttestation()
+	hUpstream, err := attest.HUpstream(upstream)
+	if err != nil {
+		return inject.TEEEvidenceBundle{}, fmt.Errorf(
+			"cannot measure this node's upstream attestation: %w — the aux binding would "+
+				"commit to a block no verifier can reproduce", err)
+	}
+	aux := attest.AuxBinding(p.aux.NodeID, hApp, hPosture, hUpstream, nonce)
 	reportData := make([]byte, 0, 64)
 	reportData = append(reportData, binding...)
 	reportData = append(reportData, aux[:]...)
@@ -791,15 +808,10 @@ func (p *DstackProvider) mint(ctx context.Context, nonce *[32]byte) (inject.TEEE
 		// chain, so a sibling node's bundle does not verify.
 		AppModels: models,
 		// Echoed so a verifier can check it against the nonce it sent.
-		Nonce:      nonceHex(nonce),
-		Posture:    posture,
-		Collateral: p.collateralFor(ctx, quote),
-		// Read on EVERY mint rather than captured at construction. The
-		// lease is re-appraised on its own cadence and can be revoked
-		// mid-flight, and its carve_outs change with the upstream's
-		// deployment — a boot snapshot would go on advertising the
-		// concessions of a gateway that is no longer there.
-		UpstreamAttestation: p.upstreamAttestation(),
+		Nonce:               nonceHex(nonce),
+		Posture:             posture,
+		Collateral:          p.collateralFor(ctx, quote),
+		UpstreamAttestation: upstream,
 		GeneratedAt:         p.now().UTC(),
 		RefreshSeconds:      int(p.refresh.Seconds()),
 	}, nil

@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -440,14 +441,36 @@ func oracleSnapshot(c oracle.Client) (price float64, at time.Time, populated boo
 func (s *Server) handleDetails(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfg.Zs
 
+	// A nonce asks for a signed answer (SPEC §3c "Signed details"). Checked
+	// before any work, and refused when malformed rather than answered plain:
+	// the caller would only refuse the plain answer. A query that does not parse
+	// is refused too, as in handleAttestation: the pair dropped may be the nonce.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid_nonce",
+			"the query string could not be parsed")
+		return
+	}
+	nonces, signed := query["nonce"]
+	if signed {
+		err := errors.New("send exactly one nonce parameter")
+		if len(nonces) == 1 {
+			_, err = parseNonce(nonces[0])
+		}
+		if err != nil {
+			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid_nonce", err.Error())
+			return
+		}
+	}
+
 	// Lean by default (SPEC §3c): the bare list is what the proxy aggregates
 	// and polls often. The per-model deep path is opt-in via ?expand= scoped
 	// to one ?model= — only then do we assemble the verbose / egress-bearing
 	// field groups, so the often-polled list never pays for them.
 	models := s.advertisedModels(r.Context())
-	if modelFilter := r.URL.Query().Get("model"); modelFilter != "" {
+	if modelFilter := query.Get("model"); modelFilter != "" {
 		models = scopeModels(models, modelFilter)
-		if expand := parseDetailsExpand(r.URL.Query()); expand.any() {
+		if expand := parseDetailsExpand(query); expand.any() {
 			s.deepEnrichModels(r.Context(), models, expand)
 		}
 	}
@@ -589,6 +612,21 @@ func (s *Server) handleDetails(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "marshal_failed", "failed to marshal details")
 		return
+	}
+	if signed {
+		// Over the query as received, since that is what the caller sent and
+		// checks against, and never a re-encoding of it.
+		answer, err := ticket.SignDetails(r.Context(), s.answerSigner, cfg.SigningAddr, s.deployment,
+			cfg.OperatorID, cfg.NodeID, r.URL.RawQuery, body)
+		if err == nil {
+			body, err = json.Marshal(answer)
+		}
+		if err != nil {
+			s.log.Error("could not sign the details answer", slog.Any("err", err))
+			writeOpenAIError(w, http.StatusInternalServerError, "server_error", "details_signing_failed",
+				"this node could not sign its details")
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
@@ -750,7 +788,7 @@ func (s *Server) handleImageGeneration(w http.ResponseWriter, r *http.Request) {
 	peeked, err := s.tickets.Peek(rc.ticketID)
 	if err != nil {
 		s.log.Warn("ticket peek failed", slog.String("ticket_id", rc.ticketID), slog.Any("err", err))
-		writeOpenAIError(w, http.StatusPaymentRequired, "invalid_request_error", "ticket_invalid", err.Error())
+		writeTicketRefusal(w, err)
 		return
 	}
 	if s.refuseEnvelope(w, rc, peeked) {
@@ -976,7 +1014,7 @@ func (s *Server) handleImageEdit(w http.ResponseWriter, r *http.Request) {
 	peeked, err := s.tickets.Peek(rc.ticketID)
 	if err != nil {
 		s.log.Warn("ticket peek failed", slog.String("ticket_id", rc.ticketID), slog.Any("err", err))
-		writeOpenAIError(w, http.StatusPaymentRequired, "invalid_request_error", "ticket_invalid", err.Error())
+		writeTicketRefusal(w, err)
 		return
 	}
 	if s.refuseEnvelope(w, rc, peeked) {
@@ -2014,7 +2052,7 @@ func (s *Server) handleStreamable(w http.ResponseWriter, r *http.Request, kind s
 	peeked, err := s.tickets.Peek(rc.ticketID)
 	if err != nil {
 		s.log.Warn("ticket peek failed", slog.String("ticket_id", rc.ticketID), slog.Any("err", err))
-		writeOpenAIError(w, http.StatusPaymentRequired, "invalid_request_error", "ticket_invalid", err.Error())
+		writeTicketRefusal(w, err)
 		return
 	}
 	if s.refuseEnvelope(w, rc, peeked) {

@@ -140,9 +140,10 @@ func (l *localnet) payerNode(t *testing.T, ctx context.Context, payerUSDC uint64
 			Signing: n.node.pub(), Keys: n.node, SOLUSD: newFakeOracle(testSOLUSD),
 			FreeDailyTokens: 1_000_000, FreeMaxInFlight: 2,
 		},
-		Ephemeral:  eph,
-		Deployment: n.deployment,
-		Settlement: settlement.NewMemoryStore(),
+		Ephemeral:    eph,
+		Deployment:   n.deployment,
+		AnswerSigner: n.node,
+		Settlement:   settlement.NewMemoryStore(),
 	})
 	// The node watches the payer's open and its own settle on the
 	// validator's websocket, as a daemon does.
@@ -524,8 +525,9 @@ func (l *localnet) relayOnlyNode(t *testing.T, ctx context.Context) (uint64, *re
 		RelayOnly: true, AllowPrivateRelayTargets: true,
 	}}
 	s := NewWithOptions(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil, Options{
-		Solana:     &SolanaRail{RPC: l.rpc, Program: l.d.Program, Config: l.config, Signing: node.pub(), Keys: node},
-		Deployment: deployment,
+		Solana:       &SolanaRail{RPC: l.rpc, Program: l.d.Program, Config: l.config, Signing: node.pub(), Keys: node},
+		Deployment:   deployment,
+		AnswerSigner: node,
 	})
 	relayed := &relayedPaths{}
 	srv := &http.Server{Handler: relayed.serve(s.HTTPServer().Handler)}

@@ -454,7 +454,7 @@ func TestSolanaWiring_Websocket(t *testing.T) {
 }
 
 func TestSolanaWiring_Options(t *testing.T) {
-	w := &solanaWiring{deployment: ticket.DeploymentID{9}}
+	w := &solanaWiring{deployment: ticket.DeploymentID{9}, keys: &keystore.SolanaKeys{}}
 	var nudger solanaNudger
 	var opts server.Options
 	w.options(&opts, &nudger)
@@ -462,6 +462,10 @@ func TestSolanaWiring_Options(t *testing.T) {
 	attachOracle(w, &opts, price)
 	if opts.Solana != &w.rail || opts.Deployment != w.deployment || opts.Nudger != &nudger {
 		t.Errorf("options: rail %p deployment %v nudger %v", opts.Solana, opts.Deployment, opts.Nudger)
+	}
+	// Set here rather than with the sealing key, so a relay signs too.
+	if opts.AnswerSigner != w.keys {
+		t.Errorf("answer signer = %v, want the node's keys", opts.AnswerSigner)
 	}
 	if opts.Solana.SOLUSD != price || opts.Oracle != nil {
 		t.Errorf("the SOL price reaches the rail only: SOLUSD %v Oracle %v", opts.Solana.SOLUSD, opts.Oracle)

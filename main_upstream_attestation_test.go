@@ -765,6 +765,17 @@ func TestSetUpUpstreamAttestation_GatewaySealsRatherThanPins(t *testing.T) {
 	if len(ev.Enclaves) != 1 || ev.Enclaves[0] != (inject.UpstreamEnclave{Model: "glm-5-3", Host: "inf1.tinfoil.example", KeysetDigest: "sha256:" + strings.Repeat("a", 64)}) {
 		t.Fatalf("enclaves = %+v", ev.Enclaves)
 	}
+	// The posture and the block are built apart, and the payer's rule compares
+	// them: a base URL spelled two ways would keep the node off the enclave
+	// level with nothing logged.
+	if p := cfg.TEEPosture(); !inject.SealedToModelEnclaves(p, ua.Evidence(cfg.LLM.OpenAI.BaseURL)) {
+		t.Errorf("a gateway node does not meet the enclave level: posture %+v, block %+v", p, ev)
+	}
+	cfg.ImageLLM.Provider = config.ImageBackendOpenAIPassthrough
+	cfg.ImageLLM.OpenAI.BaseURL = "https://api.x.ai/v1"
+	if inject.SealedToModelEnclaves(cfg.TEEPosture(), ev) {
+		t.Error("a gateway node with a hosted image route meets the enclave level")
+	}
 	if _, err := ua.Attestor.PinRequest("PAYER", []byte(`{"model":"glm-5-3"}`)); err != nil {
 		t.Fatalf("PinRequest for an admitted model: %v", err)
 	}

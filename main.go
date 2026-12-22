@@ -2717,12 +2717,14 @@ func readDeploymentID(ac genesisReader, appID uint64) (ticket.DeploymentID, erro
 	return ticket.AlgorandDeploymentID(sp.GenesisHash, appID)
 }
 
-// bindDeployment sets opts.Deployment from the genesis hash and, on a serving
-// node, builds the ephemeral sealing-key manager into opts under that same
-// id. bindEphemeral reads the id from opts rather than taking one, so the
-// manager cannot sign for a different deployment than the server issues
-// tickets for (an ephemeral_sig_v2 every payer refuses). Relay-only
-// nodes get no manager; they never decrypt. A serving node with no escrow app
+// bindDeployment sets opts.Deployment from the genesis hash and
+// opts.AnswerSigner, and, on a serving node, builds the ephemeral sealing-key
+// manager into opts under that same id. bindEphemeral reads the id from opts
+// rather than taking one, so the manager cannot sign for a different
+// deployment than the server issues tickets for (an ephemeral_sig_v2 every
+// payer refuses). Relay-only nodes get no manager; they never decrypt. They
+// still sign their details, or payers would drop them as relays. A serving
+// node with no escrow app
 // is refused earlier, at loadOperatorFromChain; NewEphemeralManager's refusal
 // of a zero deployment backs that up, since payers verify only the bound
 // signature and such a node could serve no one.
@@ -2735,6 +2737,7 @@ func bindDeployment(ac genesisReader, signer ticket.BytesSigner, cfg *config.Con
 		opts.Deployment = dep
 		log.Info("escrow deployment", slog.String("deployment_id", dep.String()))
 	}
+	opts.AnswerSigner = signer
 	if relayOnly {
 		return nil
 	}

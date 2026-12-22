@@ -229,6 +229,15 @@ func mustHPosture(t *testing.T, p *inject.TEEPosture) [32]byte {
 	return h
 }
 
+func mustHUpstream(t *testing.T, u *inject.UpstreamAttestation) [32]byte {
+	t.Helper()
+	h, err := attest.HUpstream(u)
+	if err != nil {
+		t.Fatalf("HUpstream over the test block: %v", err)
+	}
+	return h
+}
+
 // testAux is the aux-binding input the provider tests use unless one needs a
 // specific catalog.
 //
@@ -306,7 +315,7 @@ func TestDstackProvider_PublishesTheListItHashed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SplitReportData: %v", err)
 	}
-	if err := halves.VerifyAux(aux.NodeID, b.AppModels, b.Posture, b.Nonce, nil); err != nil {
+	if err := halves.VerifyAux(aux.NodeID, b.AppModels, b.Posture, b.UpstreamAttestation, b.Nonce, nil); err != nil {
 		t.Errorf("the published list does not verify against the signed half: %v", err)
 	}
 }
@@ -351,6 +360,13 @@ func TestDstackProvider_UpstreamAttestationIsReadPerMint(t *testing.T) {
 	if len(first.UpstreamAttestation.CarveOuts) != 1 {
 		t.Errorf("carve_outs = %v, want the concession", first.UpstreamAttestation.CarveOuts)
 	}
+	// One read per mint: the lease was already gone on the second call, so a
+	// block read again for publishing would be missing here, under a quote
+	// that commits to one.
+	want := attest.AuxBinding(testAux().NodeID, mustHApp(t, testAux().Models()), mustHPosture(t, nil), mustHUpstream(t, live), nil)
+	if got := auxOf(t, first); got != want {
+		t.Errorf("the quote signs aux %x, want the one over the published block %x", got, want)
+	}
 
 	second, err := p.Refresh(context.Background())
 	if err != nil {
@@ -358,6 +374,69 @@ func TestDstackProvider_UpstreamAttestationIsReadPerMint(t *testing.T) {
 	}
 	if second.UpstreamAttestation != nil {
 		t.Errorf("a revoked lease was still advertised: %+v", second.UpstreamAttestation)
+	}
+	want = attest.AuxBinding(testAux().NodeID, mustHApp(t, testAux().Models()), mustHPosture(t, nil), mustHUpstream(t, nil), nil)
+	if got := auxOf(t, second); got != want {
+		t.Errorf("the quote signs aux %x, want the one over no block %x", got, want)
+	}
+}
+
+// A block HUpstream refuses must stop the mint, as an unhashable posture does.
+func TestDstackProvider_RefusesToMintAnUnhashableUpstreamBlock(t *testing.T) {
+	quoteHex, eventLog := loadCapture(t)
+	p := newTestProvider(t, &fakeAgent{quoteHex: quoteHex, eventLog: eventLog}, capturedKey, nil)
+	p.upstreamFn = func() *inject.UpstreamAttestation {
+		return &inject.UpstreamAttestation{Protocol: inject.UpstreamProtocolACI1, CarveOuts: []string{"\xff"}}
+	}
+	if _, err := p.Refresh(context.Background()); err == nil || !strings.Contains(err.Error(), "upstream attestation") {
+		t.Fatalf("Refresh = %v, want a mint refusal naming the upstream attestation", err)
+	}
+}
+
+// The quote signs the upstream block, so a live block that differs must
+// re-mint, and a re-appraisal that only moved its timestamps must not: that
+// would cost a quote every refresh_interval.
+func TestDstackProvider_CatalogChangedOnTheUpstreamBlock(t *testing.T) {
+	block := func(edit func(*inject.UpstreamAttestation)) *inject.UpstreamAttestation {
+		u := &inject.UpstreamAttestation{
+			Protocol:       inject.UpstreamProtocolTinfoilGatewayV1,
+			BaseURL:        "https://gateway.example/v1",
+			VerifiedAt:     time.Unix(1_700_000_000, 0),
+			LeaseExpiresAt: time.Unix(1_700_007_200, 0),
+			Enclaves:       []inject.UpstreamEnclave{{Model: "m", Host: "a.example", KeysetDigest: "sha256:aa"}},
+		}
+		if edit != nil {
+			edit(u)
+		}
+		return u
+	}
+	signed := block(nil)
+	for _, tc := range []struct {
+		name string
+		live *inject.UpstreamAttestation
+		want bool
+	}{
+		{"the same block", block(nil), false},
+		{"later timestamps", block(func(u *inject.UpstreamAttestation) {
+			u.VerifiedAt, u.LeaseExpiresAt = u.VerifiedAt.Add(time.Hour), u.LeaseExpiresAt.Add(time.Hour)
+		}), false},
+		{"the lease ended", nil, true},
+		{"another enclave", block(func(u *inject.UpstreamAttestation) {
+			u.Enclaves = append(u.Enclaves, inject.UpstreamEnclave{Model: "m", Host: "b.example", KeysetDigest: "sha256:bb"})
+		}), true},
+		{"a concession used", block(func(u *inject.UpstreamAttestation) { u.CarveOuts = []string{"x"} }), true},
+		{"unhashable", block(func(u *inject.UpstreamAttestation) { u.Protocol = "\xff" }), true},
+	} {
+		p := NewDstackProvider(func() string { return capturedKey }, capturedOperatorID, testAux(),
+			20*time.Minute, nil, "", func() *inject.UpstreamAttestation { return tc.live })
+		if got := p.CatalogChanged(inject.TEEEvidenceBundle{AppModels: testAux().Models(), UpstreamAttestation: signed}); got != tc.want {
+			t.Errorf("%s: CatalogChanged = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	p := NewDstackProvider(func() string { return capturedKey }, capturedOperatorID, testAux(),
+		20*time.Minute, nil, "", func() *inject.UpstreamAttestation { return signed })
+	if !p.CatalogChanged(inject.TEEEvidenceBundle{AppModels: testAux().Models()}) {
+		t.Error("a lease that came back after a mint without one was not reported")
 	}
 }
 
@@ -405,7 +484,7 @@ func TestDstackProvider_RefreshAgainstRealCapture(t *testing.T) {
 	// The posture enters the upper half too. This provider was built with a
 	// non-nil posture, so a mint that hashed nil (or skipped H_posture) would
 	// fail here rather than pass on the catalog alone.
-	aux := attest.AuxBinding(testAux().NodeID, mustHApp(t, testAux().Models()), mustHPosture(t, posture), nil)
+	aux := attest.AuxBinding(testAux().NodeID, mustHApp(t, testAux().Models()), mustHPosture(t, posture), mustHUpstream(t, nil), nil)
 	wantHex := hex.EncodeToString(ReportData(capturedKey, capturedOperatorID)) +
 		hex.EncodeToString(aux[:])
 	if agent.sawReport != wantHex {
@@ -454,15 +533,15 @@ func TestDstackProvider_RefreshAgainstRealCapture(t *testing.T) {
 	// The published posture is the one the quote commits to, and a relay
 	// that rewrites the upstream (the lookalike attack's last step, against
 	// an honest node) or strips the block no longer verifies.
-	if err := halves.VerifyAux(testAux().NodeID, b.AppModels, b.Posture, b.Nonce, nil); err != nil {
+	if err := halves.VerifyAux(testAux().NodeID, b.AppModels, b.Posture, b.UpstreamAttestation, b.Nonce, nil); err != nil {
 		t.Errorf("the published posture does not verify against the signed half: %v", err)
 	}
 	rewritten := *b.Posture
 	rewritten.UpstreamBaseURL = "https://api.x.ai.attacker.example/v1"
-	if err := halves.VerifyAux(testAux().NodeID, b.AppModels, &rewritten, b.Nonce, nil); !errors.Is(err, attest.ErrAuxBindingMismatch) {
+	if err := halves.VerifyAux(testAux().NodeID, b.AppModels, &rewritten, b.UpstreamAttestation, b.Nonce, nil); !errors.Is(err, attest.ErrAuxBindingMismatch) {
 		t.Errorf("a rewritten upstream verified: got %v, want ErrAuxBindingMismatch", err)
 	}
-	if err := halves.VerifyAux(testAux().NodeID, b.AppModels, nil, b.Nonce, nil); !errors.Is(err, attest.ErrAuxBindingMismatch) {
+	if err := halves.VerifyAux(testAux().NodeID, b.AppModels, nil, b.UpstreamAttestation, b.Nonce, nil); !errors.Is(err, attest.ErrAuxBindingMismatch) {
 		t.Errorf("a stripped posture verified: got %v, want ErrAuxBindingMismatch", err)
 	}
 	if b.RefreshSeconds != 1200 {
@@ -520,7 +599,7 @@ func TestDstackProvider_BootSequenceAttestsEmptyThenReal(t *testing.T) {
 		t.Errorf("pending bundle published %d models, want none", len(pending.AppModels))
 	}
 	pendingAux := auxOf(t, pending)
-	if want := attest.AuxBinding(aux.NodeID, attest.HAppPending(), mustHPosture(t, nil), nil); pendingAux != want {
+	if want := attest.AuxBinding(aux.NodeID, attest.HAppPending(), mustHPosture(t, nil), mustHUpstream(t, nil), nil); pendingAux != want {
 		t.Errorf("pending aux binding = %x, want the empty-catalog value %x", pendingAux, want)
 	}
 
@@ -536,7 +615,7 @@ func TestDstackProvider_BootSequenceAttestsEmptyThenReal(t *testing.T) {
 		t.Errorf("re-minted bundle published %+v, want the real catalog", live.AppModels)
 	}
 	liveAux := auxOf(t, live)
-	if want := attest.AuxBinding(aux.NodeID, mustHApp(t, catalog), mustHPosture(t, nil), nil); liveAux != want {
+	if want := attest.AuxBinding(aux.NodeID, mustHApp(t, catalog), mustHPosture(t, nil), mustHUpstream(t, nil), nil); liveAux != want {
 		t.Errorf("re-minted aux binding = %x, want %x", liveAux, want)
 	}
 
@@ -610,7 +689,7 @@ func TestDstackProvider_RefreshWithNonceBindsTheNonce(t *testing.T) {
 	if err != nil || len(sent) != 64 {
 		t.Fatalf("agent saw report_data %q, want 64 hex bytes", a.sawReport)
 	}
-	want := attest.AuxBinding(aux.NodeID, mustHApp(t, aux.Models()), mustHPosture(t, nil), &n)
+	want := attest.AuxBinding(aux.NodeID, mustHApp(t, aux.Models()), mustHPosture(t, nil), mustHUpstream(t, nil), &n)
 	if [32]byte(sent[32:]) != want {
 		t.Errorf("aux half sent to the agent = %x, want AuxBinding over the nonce %x", sent[32:], want)
 	}
@@ -623,12 +702,12 @@ func TestDstackProvider_RefreshWithNonceBindsTheNonce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SplitReportData: %v", err)
 	}
-	if err := halves.VerifyAux(aux.NodeID, b.AppModels, b.Posture, b.Nonce, &n); err != nil {
+	if err := halves.VerifyAux(aux.NodeID, b.AppModels, b.Posture, b.UpstreamAttestation, b.Nonce, &n); err != nil {
 		t.Errorf("the challenger's own check refused the bundle: %v", err)
 	}
 	other := n
 	other[0] ^= 1
-	if err := halves.VerifyAux(aux.NodeID, b.AppModels, b.Posture, b.Nonce, &other); !errors.Is(err, attest.ErrNonceMismatch) {
+	if err := halves.VerifyAux(aux.NodeID, b.AppModels, b.Posture, b.UpstreamAttestation, b.Nonce, &other); !errors.Is(err, attest.ErrNonceMismatch) {
 		t.Errorf("a different challenge verified: got %v, want ErrNonceMismatch", err)
 	}
 }

@@ -100,11 +100,13 @@ func newSolanaWiring(cfg *config.Config, c rpc.Client, b solanaBoot, keys *keyst
 	}, nil
 }
 
-// options hands the Server the rail, the deployment the boot derived, and
-// the nudger that reaches the driver once it is built.
+// options hands the Server the rail, the deployment the boot derived, the key
+// that signs the node's details, and the nudger that reaches the driver once
+// it is built.
 func (w *solanaWiring) options(opts *server.Options, nudger *solanaNudger) {
 	opts.Solana = &w.rail
 	opts.Deployment = w.deployment
+	opts.AnswerSigner = w.keys
 	opts.Nudger = nudger
 }
 

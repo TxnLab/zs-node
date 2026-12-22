@@ -56,7 +56,7 @@ func newAdmissionServer(t *testing.T, maxActive int, provider *fakeProvider) (*S
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ks := testKeystoreFromPrivKey(t, priv)
-	return NewWithOptions(cfg, log, provider, ks, Options{Oracle: newFakeOracle(testAlgoUSD), Ephemeral: newSealOnlyEphemeral(id), Deployment: testDeployment(t, 1)}), id
+	return NewWithOptions(cfg, log, provider, ks, Options{Oracle: newFakeOracle(testAlgoUSD), Ephemeral: newSealOnlyEphemeral(id), Deployment: testDeployment(t, 1), AnswerSigner: ks}), id
 }
 
 // testReplyIdentities maps ticket_id → the age identity whose recipient the
@@ -239,6 +239,36 @@ func TestAdmission_MissingTicket_Rejected(t *testing.T) {
 	}
 }
 
+// A relay that forwards one request twice gets a signed answer to the second
+// that no payer takes for the node's refusal of the first, whether the first is
+// still being served or long done.
+func TestAdmission_RepeatedRequestIsTicketUsed(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		for _, path := range []string{"/v1/chat/completions", "/v1/responses", "/v1/images/generations", "/v1/images/edits"} {
+			srv, node := newAdmissionServer(t, 4, &fakeProvider{chatResp: []byte(`{}`)})
+			srv.imageProvider = &fakeImageProvider{}
+			reserved := mustReserve(t, srv)
+			envelope, _ := wrapWithTicket(t, srv, []byte(`{"model":"gpt-test"}`), "TX1", reserved.TicketID, node.Recipient())
+			if _, err := srv.tickets.Consume(reserved.TicketID); err != nil {
+				t.Fatal(err)
+			}
+			if !running {
+				srv.tickets.Release(reserved.TicketID)
+			}
+			req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(envelope))
+			req.Header.Set("Content-Type", wire.EncryptedContentType)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusPaymentRequired || errorCode(t, rec) != "ticket_used" {
+				t.Errorf("%s, first still running = %v: = %d %s, want 402 ticket_used", path, running, rec.Code, rec.Body)
+			}
+			if rec.Header().Get(wire.ErrorSigHeader) == "" {
+				t.Errorf("%s, first still running = %v: unsigned", path, running)
+			}
+		}
+	}
+}
+
 func TestAdmission_ReplayedTicket_Rejected(t *testing.T) {
 	// Second request with the same ticket_id must fail (single-use).
 	fp := &fakeProvider{chatResp: []byte(`{}`)}
@@ -257,7 +287,7 @@ func TestAdmission_ReplayedTicket_Rejected(t *testing.T) {
 
 	// Second request can't Peek K_response from the store — the ticket
 	// is already released — so build the envelope directly with any
-	// 32-byte tag. The handler's Peek will fail with ticket_invalid
+	// 32-byte tag. The handler's Peek will fail with ticket_used
 	// before the tag ever gets checked.
 	bogusTag := bytes.Repeat([]byte{0xFF}, wire.AdmissionTagSize)
 	envelope2, _ := wrapWithTicketTagBytes(t, innerBody, "TX2", ticket.TicketID, bogusTag, node.Recipient())
@@ -266,12 +296,8 @@ func TestAdmission_ReplayedTicket_Rejected(t *testing.T) {
 	rec2 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec2, req2)
 
-	if rec2.Code != http.StatusPaymentRequired {
-		t.Fatalf("replay status = %d, want 402", rec2.Code)
-	}
-	if !strings.Contains(rec2.Body.String(), "not found") &&
-		!strings.Contains(rec2.Body.String(), "already consumed") {
-		t.Errorf("unexpected replay error body: %s", rec2.Body.String())
+	if rec2.Code != http.StatusPaymentRequired || errorCode(t, rec2) != "ticket_used" {
+		t.Errorf("replay = %d %s, want 402 ticket_used", rec2.Code, rec2.Body)
 	}
 }
 

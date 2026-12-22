@@ -106,6 +106,16 @@ func TestBindDeployment(t *testing.T) {
 	if relay.Deployment != want || relay.Ephemeral != nil {
 		t.Fatalf("relay-only: deployment = %s, manager = %v; want the id and no manager", relay.Deployment, relay.Ephemeral)
 	}
+	// Both sign their details: payers drop a node, or a relay, that doesn't.
+	for name, o := range map[string]server.Options{"serving": opts, "relay-only": relay} {
+		signed, err := ticket.SignDetails(t.Context(), o.AnswerSigner, addr, o.Deployment, 11, 3, "nonce=ab", []byte("{}"))
+		if err != nil {
+			t.Fatalf("%s: SignDetails: %v", name, err)
+		}
+		if err := signed.VerifyFor(pub, 11, 3, want, "nonce=ab"); err != nil {
+			t.Fatalf("%s: details signature: %v", name, err)
+		}
+	}
 
 	if err := bindDeployment(fakeGenesis{err: errors.New("down")}, signer, cfg, &server.Options{}, false, log); err == nil {
 		t.Fatal("a failed genesis read must fail the boot")

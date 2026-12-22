@@ -356,6 +356,9 @@ type Server struct {
 	// one (it refuses to boot without an escrow app); zero is reachable only
 	// in tests, where it refuses every reserve.
 	deployment ticket.DeploymentID
+
+	// answerSigner signs this node's answers, as Options.AnswerSigner says.
+	answerSigner ticket.BytesSigner
 }
 
 // NFD returns the NFD-management service. May be nil in tests that
@@ -473,6 +476,14 @@ type Options struct {
 	// network's genesis hash and the app id. It binds tickets and receipts a
 	// payer asks to have bound (proto SPEC § 3a "Deployment binding").
 	Deployment ticket.DeploymentID
+
+	// AnswerSigner holds the node's ticket-signing key, which signs its
+	// /v1/zs/details answers and its plaintext errors (proto SPEC § 3c "Signed
+	// details", § 10 "Signed errors"). A relay-only node needs one too: payers
+	// drop a node whose details are unsigned, and with it the relay. Nil is
+	// reachable only in tests, where a details request with a nonce fails and
+	// errors go unsigned.
+	AnswerSigner ticket.BytesSigner
 
 	// SigningBalance is the hot signing-address ALGO balance monitor. Non-nil
 	// registers the scrape-time zs_signing_balance_* gauges; the server only
@@ -648,6 +659,7 @@ func NewWithOptions(cfg *config.Config, log *slog.Logger, provider llm.Provider,
 	s.weightsFrom = opts.WeightsFrom
 	s.ready = opts.Ready
 	s.deployment = opts.Deployment
+	s.answerSigner = opts.AnswerSigner
 	// HuggingFace Hub coordinate discovery (advisory, deep-path only). On by
 	// default (opt-out via coordinates.discover_huggingface: false); nil when
 	// the operator opted out so the deep path simply skips HF and keeps
@@ -995,6 +1007,7 @@ func (s *Server) perIP(bucket string, next http.Handler) http.Handler {
 		return realClientIP(r)
 	}, func(w http.ResponseWriter, _ *http.Request, dec ratelimit.Decision) {
 		s.rlm.RecordDenied(bucket)
+		leaveUnsigned(w)
 		writeRateLimited(w, dec.RetryAfter, dec.Limit)
 	})(next)
 }
@@ -1069,6 +1082,13 @@ func (s *Server) privateMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) wrapMiddleware(next http.Handler, applyCORS bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if applyCORS {
+			// Deferred before the recover below, so it runs after it and signs
+			// a panic's 500 too.
+			var finish func()
+			w, finish = s.signErrors(w, r)
+			defer finish()
+		}
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.log.Error("panic in handler", slog.Any("panic", rec), slog.String("path", r.URL.Path))
@@ -1164,6 +1184,9 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+// Unwrap is for leaveUnsigned, and http.ResponseController.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 func (r *statusRecorder) Flush() {
 	if f, ok := r.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
@@ -1216,6 +1239,10 @@ func writeCORSHeaders(w http.ResponseWriter, r *http.Request) {
 	// gracefully, it INVERTS: every relayed response would read as
 	// "marker absent" and the client would charge every relay for every
 	// code-less 5xx. It must stay in lockstep with wire.RelayHopHeader.
-	h.Set("Access-Control-Expose-Headers", "Content-Type, Retry-After, X-Zs-Response-Key, X-Zs-Receipt, X-Zs-Settle-Group, "+wire.RelayHopHeader)
+	//
+	// X-Zs-Error-Sig inverts the same way: hidden, every signed error a relay
+	// carries reads as one the relay forged.
+	h.Set("Access-Control-Expose-Headers", "Content-Type, Retry-After, X-Zs-Response-Key, X-Zs-Receipt, X-Zs-Settle-Group, "+
+		wire.RelayHopHeader+", "+wire.ErrorSigHeader)
 	h.Set("Access-Control-Max-Age", "600")
 }

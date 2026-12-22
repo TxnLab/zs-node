@@ -118,7 +118,7 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 //   - 501 nonce_unsupported — this provider cannot mint on demand (stub mode).
 //   - 503 attestation_unavailable — the mint failed.
 func (s *Server) serveNoncedAttestation(w http.ResponseWriter, r *http.Request, raw string) {
-	nonce, err := parseAttestationNonce(raw)
+	nonce, err := parseNonce(raw)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error",
 			"invalid_nonce", err.Error())
@@ -188,11 +188,12 @@ func (s *Server) writeNonceMintError(w http.ResponseWriter, err error) {
 	}
 }
 
-// parseAttestationNonce accepts exactly 32 bytes of hex. A longer value
-// would have to be truncated, and the caller would verify a commitment to a
+// parseNonce accepts exactly 32 bytes of hex, the one form both the
+// attestation and the details routes take. A longer value would have to be
+// truncated for the attestation, and the caller would verify a commitment to a
 // prefix of its nonce without noticing. All zero is refused because
 // attest.AuxBinding hashes it the same as no nonce.
-func parseAttestationNonce(raw string) (*[32]byte, error) {
+func parseNonce(raw string) (*[32]byte, error) {
 	b, err := hex.DecodeString(raw)
 	if err != nil {
 		return nil, errors.New("nonce must be hex")

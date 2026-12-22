@@ -6264,12 +6264,13 @@ func imageBackendBaseURL(c *ImageLLMConfig) string {
 // break rather than a generic one.
 //
 // The two are not the same sentence and the refusals must not pretend
-// they are: attested_passthrough names exactly ONE upstream, so a second
-// route is a party the payer cannot see, while sealed_local claims the
-// prompt reaches NOBODY, so any egress at all contradicts it.
+// they are: attested_passthrough names each API that receives a prompt under
+// confirmed zero-retention terms, which a backend the operator runs cannot
+// show, while sealed_local claims the prompt reaches NOBODY, so any egress at
+// all contradicts it.
 func teeEgressClaim(dataflow string) string {
 	if dataflow == TEEDataflowAttestedPassthrough {
-		return "the posture block names exactly one upstream and has no shape in which to name a second"
+		return "the posture block names only APIs whose zero retention the node confirms, and it cannot confirm this backend's"
 	}
 	return "the posture block claims the prompt never leaves this CVM (plaintext_terminates: in_enclave)"
 }
@@ -6337,6 +6338,11 @@ func validateTEEEgressImage(cfg *Config, dataflow string) error {
 		if _, ok := inject.HTTPSUpstreamHost(cfg.ImageLLM.OpenAI.BaseURL); !ok {
 			return fmt.Errorf("tee.dataflow=%q also constrains the image route: image_llm.openai.base_url %q must be an https URL with a plain host name and no userinfo, or its zero-retention confirmation could come from anyone on the host's network",
 				dataflow, cfg.ImageLLM.OpenAI.BaseURL)
+		}
+		// The posture names this URL too (image_upstream_base_url), so it
+		// takes the text route's UTF-8 rule for the same reason.
+		if !utf8.ValidString(cfg.ImageLLM.OpenAI.BaseURL) {
+			return fmt.Errorf("tee.dataflow=%q also constrains the image route: image_llm.openai.base_url must be valid UTF-8 — it is hashed into the attested posture", dataflow)
 		}
 		return nil
 

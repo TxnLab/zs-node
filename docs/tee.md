@@ -436,11 +436,11 @@ tee:
   #   # reason is that the whole concession assumes the named channel is
   #   # the ONLY way in, and that is a claim about the image, not about
   #   # the env name. On any other image the exception is withheld and
-  #   # the boot refuses, saying which image withheld it. Today no
-  #   # image qualifies: `dstack-nvidia-0.5.12`, `dstack-0.6.4` and
-  #   # `dstack-0.6.5` are trusted but have not been enumerated, so a
-  #   # gateway on any of them gets the strict rule and cannot be
-  #   # conceded to.
+  #   # the boot refuses, saying which image withheld it. Today only
+  #   # `dstack-0.6.5` qualifies: `dstack-nvidia-0.5.12` and
+  #   # `dstack-0.6.4` are trusted but have not been enumerated, so a
+  #   # gateway on either gets the strict rule and cannot be conceded
+  #   # to.
   #
   #   # refresh_interval: how often the upstream's attestation is
   #   # re-appraised from scratch. Default 15m — shorter than your own
@@ -860,12 +860,11 @@ no `os-image-hash` at all — and a withheld concession is a policy violation, s
 the boot refuses. The message says which image withheld it, because otherwise it
 is indistinguishable from the refusal you get for conceding nothing.
 
-Today the scanned set is empty: the two images scanned, `dstack-0.5.9` and
-`dstack-0.5.12`, are no longer trusted. **`dstack-nvidia-0.5.12`, `dstack-0.6.4`
-and `dstack-0.6.5` are trusted but not scanned** — their rootfs has not been
-enumerated — so a gateway on any of them gets the strict rule
-and no concession is available to it. That is the honest default,
-not an oversight; it changes when the scan is run, not before.
+Today the scanned set is `dstack-0.6.5` alone. **`dstack-nvidia-0.5.12` and
+`dstack-0.6.4` are trusted but not scanned** — their rootfs has not been
+enumerated — so a gateway on either gets the strict rule and no concession is
+available to it. That is the honest default, not an oversight; it changes when
+the scan is run, not before.
 
 Beyond validation, the **boot appraisal itself is fatal**: a gateway whose quote
 does not verify, whose measured compose violates the policy, whose OS image is
@@ -961,43 +960,50 @@ and no on-chain call.
 ### The model binding
 
 The node fills the upper 32 bytes of `report_data` with a hash over its
-node id, the model catalog it advertises on `/v1/zs/details`, and its
-posture:
+node id, the model catalog it advertises on `/v1/zs/details`, its posture, and
+its `upstream_attestation` block:
 
 ```
-H_app     = SHA-256("zs-happ-v1\0" || be32(n) || entry...)
-entry     = lenStr(model_id) || lenStr(source) || lenStr(weights_digest) || u8(weights_state)
-H_posture = SHA-256("zs-posture-v1\0" || u8(0))                          no posture
-          = SHA-256("zs-posture-v1\0" || u8(1) || lenStr(plaintext_terminates)
-                    || lenStr(upstream_base_url) || u8(zero_retention)
-                    || u8(upstream_attested))
-aux       = SHA-256("zs-aux-v2\0" || be64(node_id) || H_app || H_posture || nonce)
+H_app      = SHA-256("zs-happ-v1\0" || be32(n) || entry...)
+entry      = lenStr(model_id) || lenStr(source) || lenStr(weights_digest) || u8(weights_state)
+H_posture  = SHA-256("zs-posture-v2\0" || u8(0))                          no posture
+           = SHA-256("zs-posture-v2\0" || u8(1) || lenStr(plaintext_terminates)
+                     || lenStr(upstream_base_url) || u8(zero_retention)
+                     || u8(upstream_attested) || lenStr(image_upstream_base_url))
+H_upstream = SHA-256("zs-upstream-v1\0" || u8(0))                         no block
+           = SHA-256("zs-upstream-v1\0" || u8(1) || every field but the two timestamps)
+aux        = SHA-256("zs-aux-v3\0" || be64(node_id) || H_app || H_posture || H_upstream || nonce)
 ```
 
-The entries are published as `app_models` on `/v1/zs/attestation` and the
-posture as `posture`. A verifier hashes both itself and refuses the node if
-the result differs from the signed bytes. See zerosignal's SPEC.md §3e, "Model
-measurement" and "Posture measurement".
+The entries are published as `app_models` on `/v1/zs/attestation`, the posture
+as `posture` and the block as `upstream_attestation`. A verifier hashes all
+three itself and refuses the node if the result differs from the signed bytes.
+See zerosignal's SPEC.md §3e, "Model measurement", "Posture measurement" and
+"Upstream measurement".
 
 The posture is what the node derived from its **effective** config: after
 env overrides, and after dstack's `${VAR}` substitution, which happens after
 the compose is hashed. So the upstream a payer is shown is the upstream this
 binary dials. The `NODE_CONFIG_YAML` text in the measured compose is not
-evidence of that, because it is not what the node runs.
+evidence of that, because it is not what the node runs. If `image_llm` uses a
+hosted API, the posture names it too, as `image_upstream_base_url`.
 
 `weights_state` is `1` measured, `2` declared, `3` unverifiable. The four
 `weights_digest_trust` tiers map onto those three: `operator_pinned` is
 declared; `node_supervised`, `runtime_attested` and `operator_declared` are
-measured. The finer tier is on `/v1/zs/details` and is not signed.
+measured. The finer tier is on `/v1/zs/details`, signed by the node's hot key
+but not by the hardware.
 
-**When the signed list changes.** The list is read at each mint. The node
+**When the signed values change.** They are read at each mint. The node
 re-mints on key rotation (every 20 minutes) and when the weights pass
-publishes digests. It also checks the advertised catalog every 15 seconds
-and re-mints when it has changed, at most once a minute. That covers an
-upstream's health monitor removing or restoring its models, a drain, and
-discovery adding a model. `/v1/zs/details` and `app_models` can therefore
-differ for up to about 75 seconds. Prices and tools are not in `H_app`. The
-posture is in the aux binding through its own hash, `H_posture`.
+publishes digests. It also checks the advertised catalog and the
+`upstream_attestation` block every 15 seconds and re-mints when either has
+changed, at most once a minute. That covers an upstream's health monitor
+removing or restoring its models, a drain, discovery adding a model, and an
+upstream appraisal that lapses or admits different enclaves. A re-appraisal
+that only moves the block's timestamps mints nothing. `/v1/zs/details` and
+`app_models` can therefore differ for up to about 75 seconds. Prices and tools
+are not in `H_app`.
 
 At boot the first mint runs before the catalog is available, so it lists no
 models. It verifies; the node re-mints as soon as the catalog is ready.
@@ -1015,7 +1021,23 @@ Protocol 9.10 changes the aux binding again, to add the posture. 9.9 and
 9.10 refuse each other's binding with `aux_binding_mismatch`, in both
 directions, so the same rule applies: a node on 9.10 is out of TEE routing
 for payers on 9.9 until they upgrade, and a node left on 9.9 is out of TEE
-routing for payers on 9.10 until it is redeployed on a 9.10 image.
+routing for payers on 9.10 until it is redeployed on a 9.10 image. Protocol
+9.15 does the same again, to add the `upstream_attestation` block.
+
+### Which payers route to you
+
+A payer that sends `X-Zs-Require-TEE` is served by any node whose attestation
+passes. One that sends `X-Zs-Require-TEE: enclave` is served only by a node
+where nothing outside an attested enclave reads the prompt to answer it:
+
+- a `sealed_local` node; or
+- since 9.15, an `attested_passthrough` node on `tinfoil-gateway/v1`, with no
+  hosted `image_llm` API. That node seals each prompt to a model enclave it
+  appraised.
+
+An xAI, `aci/1` or `tinfoil/v3` upstream does not qualify, and neither does any
+node with a hosted image API: the level is per node, so an image route to xAI
+holds back the text models beside it.
 
 ### Freshness challenges
 
@@ -1638,7 +1660,9 @@ re-pull of the weights — worth knowing before assuming every upgrade needs one
 **pointer plus the honest caveats**, deliberately not our verdict and
 deliberately not the evidence itself — the upstream's full report is ~51 KB and
 its session-evidence blob ~267 KB, so carrying either would bloat every fetch of
-your bundle:
+your bundle. Your node's quote signs the whole object except its two timestamps
+(`H_upstream`, "The model binding" above), so nothing between you and the payer
+can edit it:
 
 | Field | What it is for |
 |---|---|
@@ -2094,9 +2118,9 @@ Its backend section sends no request through the gateway, since it cannot seal
 one, and says so; the boot's usage and Responses-route checks run sealed, at
 startup.
 
-**Payers need ZeroSignal SDK 0.27.0 or later** (zs-proxy 0.41.0 or later) to read
-`tinfoil-gateway/v1` as `upstream_attested`. An older payer does not recognize
-the protocol and reads the node as unattested.
+**Payers need a ZeroSignal SDK that speaks wire protocol 9.15** to read this
+node's evidence, `tinfoil-gateway/v1` included. An older payer refuses it
+(`aux_binding_mismatch`) and reads the node as unattested.
 
 #### GPU (rung 3) is not this
 
@@ -2962,14 +2986,17 @@ older than protocol 9.9. Upgrade the node.
 
 ### Proxy reports `aux_binding_mismatch` or `happ_preimage_missing`
 
-The signed binding does not match the `app_models` or `posture` the proxy
-received. An unmodified release builds each of them from the value it
-publishes, so it does not produce either tag by itself. Something between the
-node and the payer changed the response body: a reverse proxy in front of the
-node, or a relay the payer fetched through. If other payers see the node as
-attested, the cause is on that payer's path. A 9.9 node seen by a 9.10 payer
-(or the reverse) also lands here, because the binding's format changed; the
-fix is to upgrade whichever side is older.
+The signed binding does not match the `app_models`, `posture` or
+`upstream_attestation` the proxy received. The usual cause is a version gap:
+the binding's format changed in 9.10 and in 9.15, so a node and a payer on
+different sides of either release refuse each other here. Upgrade whichever
+side is older.
+
+On matching versions, an unmodified release builds each of them from the value
+it publishes, so it does not produce either tag by itself. Something between
+the node and the payer changed the response body: a reverse proxy in front of
+the node, or a relay the payer fetched through. If other payers see the node as
+attested, the cause is on that payer's path.
 
 `happ_preimage_missing` means the bundle listed no models and the signed
 half is not this node's empty-catalog value. Either the list was stripped
@@ -2991,22 +3018,17 @@ payer can hold to its claim. The posture's `upstream_base_url` must be https
 with a plain host. It must then be either xAI with zero-retention
 enforcement, or the posture's signed `upstream_attested` bit must be set (it
 is whenever `tee.upstream_attestation` is configured) and the bundle must
-carry an `upstream_attestation` block with protocol `aci/1` or `tinfoil/v3`
-(a payer on an SDK older than `tinfoil/v3` support reports this tag for a
-Tinfoil node). A current release refuses to boot unless the first holds or
-`tee.upstream_attestation` is configured, so on a healthy config this tag
-means the block is missing:
+carry an `upstream_attestation` block with protocol `aci/1`, `tinfoil/v3` or
+`tinfoil-gateway/v1`. A current release refuses to boot unless the first holds
+or `tee.upstream_attestation` is configured, so on a healthy config this tag
+means **your upstream lease lapsed or was revoked**. The node publishes the
+block only while its appraisal of the upstream holds, and requests fail with
+403 `upstream_attestation_required` meanwhile. Check the node's logs for the
+upstream appraisal failure, and see "If you configured
+`tee.upstream_attestation`, your bundle carries a second appraisal" above. A
+block removed in transit reports `aux_binding_mismatch` instead.
 
-1. **Your upstream lease lapsed or was revoked.** The node publishes the
-   block only while its appraisal of the upstream holds, and requests fail
-   with 403 `upstream_attestation_required` meanwhile. Check the node's logs
-   for the upstream appraisal failure, and see "If you configured
-   `tee.upstream_attestation`, your bundle carries a second appraisal" above.
-2. **Something removed the block in transit**, such as a reverse proxy in
-   front of the node or the payer's relay. The block is not part of the
-   signed binding, so nothing else catches that.
-
-Otherwise, report it as a node defect.
+If the lease is live, report it as a node defect.
 
 ### Proxy reports `vendor_chain_invalid`
 

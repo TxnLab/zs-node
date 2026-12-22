@@ -200,24 +200,12 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 	//
 	// Deliberate consequence worth knowing: the perIP throttle wraps this
 	// handler, so a rate-limited 429 is written BEFORE we run and carries no
-	// marker. What a caller does with that differs by path, because the
-	// throttle's body carries code "rate_limited":
-	//
-	//   - transient.Classify sees a non-empty, non-relay code and returns
-	//     terminal/AttrNone, and NarrowRelayed short-circuits on any attributed
-	//     verdict — so the marker rules never look at it. The dispatch path
-	//     therefore does NOT read a throttle as a relay fault.
-	//   - the discovery probe DOES, because there marker-absence outranks the
-	//     body (proxy details.go): it only picks an error type, so it can act on
-	//     the stronger evidence and rotate to another relay.
-	//
-	// The probe's reading is the one we want, and the dispatch path's is a known
-	// gap rather than a designed behavior — closing it would mean letting the
-	// narrowing flip retryability, which it must not do. If a pre-handler
-	// refusal ever needs callers to rotate on the dispatch path too, the fix is
-	// to answer it with a relay_* code (which Classify already attributes to the
-	// relay), not to widen the marker rule.
-	// See wire.RelayHopHeader, transient.NarrowRelayed, SPEC.md §3f/§10.
+	// marker. Its code, "rate_limited", is one a target uses too, but this
+	// route's errors are never signed (signedErrorRoutes), so a payer drops the
+	// code as unproven, reads the bare unmarked 429 as ours, and rotates to
+	// another relay. A payer older than 9.15, or one whose target is, still
+	// reads that code as the target's refusal.
+	// See wire.RelayHopHeader, transient.RelayedCode, SPEC.md §3f/§10.
 	w.Header().Set(wire.RelayHopHeader, wire.RelayHopHeaderValue)
 	// Shed new relay circuits while draining. relay_busy is the right code
 	// rather than a drain-specific one: callers already rotate to a different

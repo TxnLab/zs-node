@@ -353,6 +353,9 @@ func TestTicketStore_ConsumeSpendsTheCredit(t *testing.T) {
 		if _, ok := s.entries["b"]; ok {
 			t.Error("the refused ticket is still held")
 		}
+		if _, err := s.Peek("b"); !errors.Is(err, ErrTicketAlreadyConsumed) {
+			t.Errorf("the refused ticket again: %v, want ErrTicketAlreadyConsumed", err)
+		}
 		if s.slots.counts["m"] != 1 || s.payerCounts[payerSlotKey("m", "P")] != 1 {
 			t.Errorf("model count %d, payer count %d; want 1 each, the running turn's", s.slots.counts["m"], s.payerCounts[payerSlotKey("m", "P")])
 		}
@@ -574,6 +577,10 @@ func TestTicketStore_ConsumeChecksTheFreeCaps(t *testing.T) {
 			if _, ok := s.entries[id]; ok || s.payerCounts[payerSlotKey("m", "P"+id)] != 0 {
 				t.Errorf("%s refused but still held", id)
 			}
+			// Sent twice by a relay, it must not read as a ticket nobody issued.
+			if _, err := s.Peek(id); !errors.Is(err, ErrTicketAlreadyConsumed) {
+				t.Errorf("%s again: %v, want ErrTicketAlreadyConsumed", id, err)
+			}
 		}
 	}
 	consume("u1", nil)
@@ -600,6 +607,9 @@ func TestWriteConsumeRefusal(t *testing.T) {
 		{ErrFreeInFlightCap, http.StatusTooManyRequests, "no_capacity"},
 		{ErrFreeCreditSpent, http.StatusConflict, freecredit.CodeFreeCreditSpent},
 		{ErrTicketExpired, http.StatusPaymentRequired, "ticket_invalid"},
+		{ErrTicketNotFound, http.StatusPaymentRequired, "ticket_invalid"},
+		// Two copies of one request that both passed Peek.
+		{ErrTicketAlreadyConsumed, http.StatusPaymentRequired, "ticket_used"},
 	} {
 		w := httptest.NewRecorder()
 		n.s.writeConsumeRefusal(w, &requestContext{ticketID: "t"}, tc.err)
