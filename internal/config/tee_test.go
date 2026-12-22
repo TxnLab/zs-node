@@ -615,6 +615,23 @@ func TestValidateTEE_PassthroughRefusesLookalikeUpstreams(t *testing.T) {
 	if p.UpstreamAttested {
 		t.Error("a node with no tee.upstream_attestation signs upstream_attested")
 	}
+	if p.ImageUpstreamBaseURL != "https://api.x.ai/v1" {
+		t.Errorf("image_upstream_base_url = %q; a payer cannot see the image route leaves the enclave", p.ImageUpstreamBaseURL)
+	}
+	// A leftover URL under another backend, or none, sends nothing anywhere.
+	for _, provider := range []string{"", ImageBackendComfyUI} {
+		cfg.ImageLLM.Provider = provider
+		if got := cfg.TEEPosture().ImageUpstreamBaseURL; got != "" {
+			t.Errorf("image provider %q publishes image_upstream_base_url %q", provider, got)
+		}
+	}
+
+	// attest.HPosture refuses invalid UTF-8, so a URL carrying it must not boot.
+	cfg.ImageLLM.Provider = ImageBackendOpenAIPassthrough
+	cfg.ImageLLM.OpenAI.BaseURL = "https://api.x.ai/v1/\xff"
+	if err := validateTEE(cfg); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Errorf("validateTEE = %v, want the invalid UTF-8 refused", err)
+	}
 }
 
 // The bigger half of the same side door, and the one that was open: the
@@ -1003,7 +1020,7 @@ func TestValidateTEE_PassthroughAdmitsBuiltinTools(t *testing.T) {
 				// collapsing it to one sentence would otherwise pass
 				// the whole package.
 				if tc.dataflow == TEEDataflowAttestedPassthrough {
-					if !strings.Contains(err.Error(), "exactly one upstream") {
+					if !strings.Contains(err.Error(), "cannot confirm this backend's") {
 						t.Errorf("err = %v, want the attested_passthrough claim sentence", err)
 					}
 					if strings.Contains(err.Error(), "in_enclave") {

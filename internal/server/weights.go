@@ -738,7 +738,7 @@ func (s *Server) weightsDigest(id string) (weightsResult, bool) {
 // leaves weights_digest_trust empty; only ?expand=digest fills it. node_supervised, runtime_attested and
 // operator_declared map to Measured, because in each the node or the runtime
 // hashed the files; anything else with a digest maps to Declared. The finer
-// tier is on /v1/zs/details and is not signed.
+// tier is on /v1/zs/details, which the node's key signs and the quote does not.
 //
 // The snapshot is read twice, once inside advertisedModels for the digest
 // and once here for the tier, so a publish between the two can pair an old

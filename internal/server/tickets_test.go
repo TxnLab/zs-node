@@ -7,6 +7,7 @@ package server
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -271,6 +272,118 @@ func TestTicketStore_ConsumeSingleUse(t *testing.T) {
 	_, err := s.Consume("t1")
 	if !errors.Is(err, ErrTicketAlreadyConsumed) {
 		t.Errorf("second consume err = %v, want ErrTicketAlreadyConsumed", err)
+	}
+}
+
+// Once a ticket's entry is gone, its id still reads as used for as long as a
+// payer waits on the request that used it, and no longer. One that nobody used
+// never does.
+func TestTicketStore_RemembersUsedTickets(t *testing.T) {
+	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	s := newTicketStore(flatCap(8), 30*time.Second, nil, clk.Now)
+	reserve := func(id string) {
+		t.Helper()
+		if _, err := s.Reserve(id, ReserveParams{MaxPrice: 10, Model: "m"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	use := func(id string) {
+		t.Helper()
+		reserve(id)
+		if _, err := s.Consume(id); err != nil {
+			t.Fatal(err)
+		}
+		s.Release(id)
+	}
+	check := func(id string, want error) {
+		t.Helper()
+		if _, err := s.Peek(id); !errors.Is(err, want) {
+			t.Errorf("Peek(%s) = %v, want %v", id, err, want)
+		}
+		if _, err := s.Consume(id); !errors.Is(err, want) {
+			t.Errorf("Consume(%s) = %v, want %v", id, err, want)
+		}
+	}
+
+	use("a")
+	check("a", ErrTicketAlreadyConsumed)
+	reserve("given up")
+	s.Release("given up")
+	check("given up", ErrTicketNotFound)
+	reserve("expired")
+	clk.Advance(31 * time.Second)
+	s.Active()
+	check("expired", ErrTicketNotFound)
+
+	// "a" was used 31 seconds before "b".
+	use("b")
+	clk.Advance(usedTicketMemory - 32*time.Second)
+	check("a", ErrTicketAlreadyConsumed)
+	clk.Advance(time.Second)
+	check("a", ErrTicketNotFound)
+	check("b", ErrTicketAlreadyConsumed)
+	use("c")
+	check("b", ErrTicketAlreadyConsumed)
+	clk.Advance(31 * time.Second)
+	check("b", ErrTicketNotFound)
+	check("c", ErrTicketAlreadyConsumed)
+}
+
+// A used id can't be reserved while the store remembers it. Reissued, it would
+// hold up the forgetting of every id used after it.
+func TestTicketStore_RefusesAUsedID(t *testing.T) {
+	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	s := newTicketStore(flatCap(8), 30*time.Second, nil, clk.Now)
+	reuses := 0
+	for i := range 100 {
+		for _, id := range []string{"again", strconv.Itoa(i)} {
+			_, err := s.Reserve(id, ReserveParams{MaxPrice: 10, Model: "m"})
+			if errors.Is(err, ErrTicketIDTaken) && id == "again" {
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Consume(id); err != nil {
+				t.Fatal(err)
+			}
+			s.Release(id)
+			if id == "again" {
+				reuses++
+			}
+		}
+		clk.Advance(time.Minute)
+	}
+	if reuses != 10 {
+		t.Errorf("one id used %d times in 100 minutes, want once per %v", reuses, usedTicketMemory)
+	}
+	if len(s.used) > 11 || len(s.usedOrder) != len(s.used) {
+		t.Errorf("remembers %d ids and lists %d, want the last ten minutes' alone", len(s.used), len(s.usedOrder))
+	}
+}
+
+// Forgetting one id per id used would keep a burst for as long as the traffic
+// after it is slower.
+func TestTicketStore_ForgetsAWholeBurst(t *testing.T) {
+	clk := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	s := newTicketStore(flatCap(8), 30*time.Second, nil, clk.Now)
+	use := func(id string) {
+		t.Helper()
+		if _, err := s.Reserve(id, ReserveParams{MaxPrice: 10, Model: "m"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Consume(id); err != nil {
+			t.Fatal(err)
+		}
+		s.Release(id)
+	}
+	for i := range 5 {
+		use(strconv.Itoa(i))
+	}
+	clk.Advance(usedTicketMemory)
+	use("after")
+	if len(s.used) != 1 || len(s.usedOrder) != 1 {
+		t.Errorf("remembers %d ids and lists %d, want the last alone", len(s.used), len(s.usedOrder))
 	}
 }
 

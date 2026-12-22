@@ -65,17 +65,22 @@ func (c *Config) TEEPosture() *inject.TEEPosture {
 	// behind an npm release and a client pin bump — not something to add
 	// alongside a node-side feature.
 	// UpstreamAttested is the config, not the lease: the bundle's
-	// upstream_attestation block already comes and goes with the lease,
-	// and a bit that moved with it would need a re-mint on every verdict
-	// change. What the bit has to establish is only that this node was
-	// configured to appraise its upstream, so a relay-added block cannot
-	// speak for a node that never was.
-	return &inject.TEEPosture{
+	// upstream_attestation block, which the quote signs too, comes and goes
+	// with the lease.
+	p := &inject.TEEPosture{
 		PlaintextTerminates: inject.PlaintextNamedUpstream,
 		UpstreamBaseURL:     c.LLM.OpenAI.BaseURL,
 		ZeroRetention:       c.LLM.RequiresZeroDataRetention(),
 		UpstreamAttested:    c.TEE.UpstreamAttestation.Enabled(),
 	}
+	// The only image backend that leaves the CVM: validateTEEEgressImage
+	// refuses any other that is not on loopback. Naming it is what keeps a
+	// node with one out of the payer's enclave level, since no enclave stands
+	// behind a hosted image API.
+	if c.ImageLLM.UsesOpenAIBlock() {
+		p.ImageUpstreamBaseURL = c.ImageLLM.OpenAI.BaseURL
+	}
+	return p
 }
 
 // ForcesStoreFalse reports whether the serving path must override an

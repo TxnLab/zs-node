@@ -68,10 +68,11 @@ type Refresher struct {
 }
 
 // CatalogWatcher is implemented by providers whose bundle commits to the
-// node's advertised model catalog (dstack-tdx, via app_models).
+// node's advertised model catalog and its upstream_attestation block
+// (dstack-tdx).
 type CatalogWatcher interface {
-	// CatalogChanged reports whether the catalog the provider would
-	// attest now differs from the one in bundle.
+	// CatalogChanged reports whether the catalog or the upstream block the
+	// provider would attest now differs from the one in bundle.
 	CatalogChanged(bundle inject.TEEEvidenceBundle) bool
 }
 
@@ -302,11 +303,12 @@ const failureRetryBase = 30 * time.Second
 
 // run mints on three signals: a Trigger, the scheduled interval
 // (nextSleep), and, for a CatalogWatcher provider, a change in the
-// advertised catalog.
+// advertised catalog or the upstream block.
 //
 // The catalog signal covers changes nothing pokes: an upstream's health
-// monitor removing or restoring its models, a drain, or discovery adding a
-// model under default_pricing. Without it the signed list would lag
+// monitor removing or restoring its models, a drain, discovery adding a
+// model under default_pricing, or an upstream appraisal that lapsed or
+// admitted other enclaves. Without it the signed list would lag
 // /v1/zs/details until the next rotation, up to 20 minutes, and a health
 // blip during a rotation would sign an empty catalog for that long. So
 // while waiting, the loop wakes every catalogPoll and re-mints if the

@@ -113,6 +113,14 @@ type ticketStore struct {
 
 	mu      sync.Mutex
 	entries map[string]*ticketEntry
+	// used holds the ids of consumed tickets whose entries are gone, each until
+	// the time it maps to, and usedOrder lists them oldest first. Without it a
+	// relay that sent one sealed request twice would get a signed "no such
+	// ticket" for the second, and the payer would read it as this node's refusal
+	// of a request it served. An id held here can't be reserved, so none is ever
+	// listed twice, and forgetting the oldest first forgets them all in turn.
+	used      map[string]time.Time
+	usedOrder []string
 	// slots counts each model's held slots, shared with the other rail's store
 	// on a node serving two (see SlotPool).
 	slots *SlotPool
@@ -223,6 +231,7 @@ func newTicketStoreWithPayerCap(capFor, payerCapFor func(model string) int, ttl 
 		expiresAfterFor: expiresAfterFor,
 		now:             now,
 		entries:         make(map[string]*ticketEntry),
+		used:            make(map[string]time.Time),
 		slots:           NewSlotPool(),
 		payerCounts:     make(map[string]int),
 	}
@@ -249,22 +258,31 @@ var ErrPayerSlotCap = errors.New("payer at per-model concurrent-slot cap")
 // as one finishes.
 var ErrFreeInFlightCap = errors.New("free turns at their in-flight cap")
 
-// ErrTicketIDTaken is returned by Reserve for an id the store already holds.
-// Only a Solana payer chooses the id; overwriting the entry would hand its
-// response key to a second reserve.
+// ErrTicketIDTaken is returned by Reserve for an id the store already holds, or
+// remembers as used. Only a Solana payer chooses the id, and an honest one draws
+// a fresh one each time. Overwriting an entry would hand its response key to a
+// second reserve. Reissuing a used id would let a relay, which can read it off
+// the chain, reserve it and turn a repeat of the request that used it into a
+// refusal other than "used".
 var ErrTicketIDTaken = errors.New("ticket id already issued")
 
-// ErrTicketNotFound is returned by Consume when the ticket_id is unknown
-// (never issued, already consumed, or expired and swept).
+// ErrTicketNotFound is returned by Peek and Consume when the ticket_id is
+// unknown: never issued, expired and swept, or used and since forgotten
+// (usedTicketMemory).
 var ErrTicketNotFound = errors.New("ticket not found")
 
 // ErrTicketExpired is returned by Consume when the ticket existed but its
 // expires_at is in the past.
 var ErrTicketExpired = errors.New("ticket expired")
 
-// ErrTicketAlreadyConsumed is returned by Consume on replay — the single-use
-// guarantee.
+// ErrTicketAlreadyConsumed is returned by Peek and Consume on replay — the
+// single-use guarantee.
 var ErrTicketAlreadyConsumed = errors.New("ticket already consumed")
+
+// usedTicketMemory is how long the store tells a used ticket from an unknown
+// one once its entry is gone. It covers the payer's own wait for an answer, five
+// minutes in both SDKs, after which nothing a relay brings is read.
+const usedTicketMemory = 10 * time.Minute
 
 // BaseTierRates is the operator's long-context threshold plus its BASE
 // (below-threshold) token rates, captured at RESERVE and carried through to
@@ -396,7 +414,7 @@ func (s *ticketStore) reserve(ticketID string, p ReserveParams) (ticketExpiresAt
 	defer s.mu.Unlock()
 
 	s.sweepExpiredLocked()
-	if _, taken := s.entries[ticketID]; taken {
+	if _, held := s.entries[ticketID]; held || s.wasUsedLocked(ticketID) {
 		return time.Time{}, ErrTicketIDTaken
 	}
 	limit := s.capFor(p.Model)
@@ -495,7 +513,7 @@ func (s *ticketStore) Peek(ticketID string) (PeekedTicket, error) {
 
 	entry, ok := s.entries[ticketID]
 	if !ok {
-		return PeekedTicket{}, ErrTicketNotFound
+		return PeekedTicket{}, s.goneLocked(ticketID)
 	}
 	if entry.consumed {
 		return PeekedTicket{}, ErrTicketAlreadyConsumed
@@ -515,7 +533,7 @@ func (s *ticketStore) Consume(ticketID string) (*ConsumedTicket, error) {
 
 	entry, ok := s.entries[ticketID]
 	if !ok {
-		return nil, ErrTicketNotFound
+		return nil, s.goneLocked(ticketID)
 	}
 	if entry.consumed {
 		return nil, ErrTicketAlreadyConsumed
@@ -701,7 +719,39 @@ func (s *ticketStore) Release(ticketID string) {
 		s.decPayerCountLocked(e.model, e.payerAddr)
 		s.decFreeLocked(e)
 		delete(s.entries, ticketID)
+		// A reserve that failed after taking its slot releases a ticket nobody
+		// used.
+		if e.consumed {
+			s.rememberUsedLocked(ticketID)
+		}
 	}
+}
+
+// goneLocked is the error for an id with no entry. Caller holds s.mu.
+func (s *ticketStore) goneLocked(ticketID string) error {
+	if s.wasUsedLocked(ticketID) {
+		return ErrTicketAlreadyConsumed
+	}
+	return ErrTicketNotFound
+}
+
+// wasUsedLocked reports whether the store remembers ticketID as used. Caller
+// holds s.mu.
+func (s *ticketStore) wasUsedLocked(ticketID string) bool {
+	until, ok := s.used[ticketID]
+	return ok && s.now().Before(until)
+}
+
+// rememberUsedLocked records that ticketID was used, and forgets the ids whose
+// time is up. Caller holds s.mu.
+func (s *ticketStore) rememberUsedLocked(ticketID string) {
+	now := s.now()
+	for len(s.usedOrder) > 0 && !now.Before(s.used[s.usedOrder[0]]) {
+		delete(s.used, s.usedOrder[0])
+		s.usedOrder = s.usedOrder[1:]
+	}
+	s.used[ticketID] = now.Add(usedTicketMemory)
+	s.usedOrder = append(s.usedOrder, ticketID)
 }
 
 // Active returns the current count of non-expired entries. Primarily for
@@ -805,11 +855,13 @@ func (s *ticketStore) freeCapFullLocked(credited bool) bool {
 }
 
 // burnLocked deletes an unconsumed entry Consume refused, giving back its
-// model and payer places; it held no free place. Caller holds s.mu.
+// model and payer places; it held no free place. The id counts as used, since
+// Consume has answered for it. Caller holds s.mu.
 func (s *ticketStore) burnLocked(ticketID string, e *ticketEntry) {
 	s.decCountLocked(e.model)
 	s.decPayerCountLocked(e.model, e.payerAddr)
 	delete(s.entries, ticketID)
+	s.rememberUsedLocked(ticketID)
 }
 
 // decFreeLocked frees a running free turn's place under freeCap, at the same

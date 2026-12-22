@@ -191,7 +191,7 @@ func (f *freeCredits) pruneLocked(floor freecredit.Epoch) {
 // at each of the three admission sites, with the code the same refusal has
 // at reserve: a credit another turn spent first is free_credit_spent, and a
 // free cap that filled since the reserve is no_capacity. Anything else is
-// ticket_invalid.
+// writeTicketRefusal's.
 func (s *Server) writeConsumeRefusal(w http.ResponseWriter, rc *requestContext, err error) {
 	s.log.Warn("ticket consume failed", slog.String("ticket_id", rc.ticketID), slog.Any("err", err))
 	switch {
@@ -205,8 +205,21 @@ func (s *Server) writeConsumeRefusal(w http.ResponseWriter, rc *requestContext, 
 		writeOpenAIError(w, http.StatusTooManyRequests, "invalid_request_error", transient.BusyCodeNoCapacity,
 			"operator is at capacity for free requests; reserve again shortly")
 	default:
-		writeOpenAIError(w, http.StatusPaymentRequired, "invalid_request_error", "ticket_invalid", err.Error())
+		writeTicketRefusal(w, err)
 	}
+}
+
+// writeTicketRefusal answers a sealed request whose ticket the store refused. A
+// used ticket has a code of its own because a relay can send one request twice,
+// keep the first answer and pass on this one: ticket_used tells the payer that
+// this is what happened, where ticket_invalid would read as the node refusing
+// the request it served (proto SPEC § 10 "Signed errors").
+func writeTicketRefusal(w http.ResponseWriter, err error) {
+	code := "ticket_invalid"
+	if errors.Is(err, ErrTicketAlreadyConsumed) {
+		code = "ticket_used"
+	}
+	writeOpenAIError(w, http.StatusPaymentRequired, "invalid_request_error", code, err.Error())
 }
 
 // creditOutcome is a refused credit's zs_free_credits_total outcome.

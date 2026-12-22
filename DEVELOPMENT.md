@@ -20,7 +20,7 @@ The node binds two listeners. Public traffic terminates on `server.listen` (defa
 | `GET` | `/v1/models/{id}` | Single-model lookup. |
 | `POST` | `/v1/zs/reserve` | Two-phase admission, Phase 1: returns a signed `Ticket` + wrapped `K_response`. Request is sealed (`application/vnd.zs-reserve+json`, confidentiality-only seal to the target so a relay can't read `payer_addr`); sealed-only (415 on plaintext). The *response* stays plaintext (`wrapped_response_key` is itself age-wrapped). |
 | `POST` | `/v1/zs/settle-ack` | The payer's completed atomic settle group, sealed (`application/vnd.zs-settle-ack+json`), for the node to submit (SPEC.md §3a "Settle ack"). Registered only with a settlement ledger and algod. |
-| `GET` | `/v1/zs/details` | Operator self-description (model list, capacities, NFD). |
+| `GET` | `/v1/zs/details` | Operator self-description (model list, capacities, NFD). With `?nonce=<64 hex>`, the same document signed by the node's ticket-signing key (SPEC.md §3c "Signed details"). |
 | `GET` | `/v1/zs/attestation` | TEE evidence bundle (404 when TEE disabled). |
 | `POST` | `/v1/zs/relay` | Transport-privacy relay forwarding (SPEC.md §3f). Registered only when a relay directory is available (escrow + algod configured, or the Solana rail); the `escrow_app_id==0` isolation mode leaves it off. |
 
@@ -59,7 +59,7 @@ Three layers in `internal/`:
 5. **Seal** the response. For streams, the node unconditionally forces `stream_options.include_usage=true` (there is no operator knob — the startup usage probe refuses to boot against a backend that can't report usage, and a completed stream that reports none bills the estimated fallback rather than zero); the injected usage-only chunk is detected via `extractUsageChunk`, logged, and stripped from the client-visible stream so the SSE shape matches what OpenAI would have sent.
 6. **Receipt + settlement**: `signReceipt` produces a `UsageReceipt`; the receipt is delivered out-of-band (`X-Zs-Receipt` header on non-stream, `event: zs-receipt` on stream). `markServed` adds the entry to the settlement ledger and nudges the driver.
 
-Provider errors must be **sealed** so the proxy can surface them. Pre-envelope errors (malformed envelope, bad fields, ticket failures) use plaintext `writeOpenAIError` — there is no key to seal with at that point, so the proxy treats them as transport errors per SPEC.md §10.
+Provider errors must be **sealed** so the proxy can surface them. Pre-envelope errors (malformed envelope, bad fields, ticket failures) use plaintext `writeOpenAIError` — there is no key to seal with at that point, so the proxy treats them as transport errors per SPEC.md §10. The middleware signs them instead (`signErrors`, `error_sig.go`; SPEC.md §10 "Signed errors"), so a payer behind a relay can tell the node's refusal from one the relay wrote. The exception is the per-IP limit's `429` (`perIP`), which goes out unsigned, since through a relay that IP is the relay's.
 
 ### Settlement driver
 

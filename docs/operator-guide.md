@@ -6046,6 +6046,29 @@ an upgrade), not the node's. `/v1/zs/details` names the same id in
 base URL registered on one network that reaches a node configured for another
 gets no traffic from the first.
 
+**Signed details and errors.** Payers read `/v1/zs/details` with a random
+`?nonce=`, and the node signs the answer with its hot signing key, so a relay
+between them cannot change your models, prices or limits. It signs its error
+answers too, in an `X-Zs-Error-Sig` header, so a relay cannot refuse a request
+in your node's name. This needs no configuration, but it has three
+consequences:
+
+- **Upgrade on time.** Payers on protocol 9.15 or newer drop a node that does
+  not sign, relay-only nodes included. `proto_version` on `/v1/zs/details`
+  shows what your node speaks.
+- **Don't rewrite or cache the route.** A reverse proxy in front of the node
+  must pass the query string and the response body through unchanged. A cached
+  or edited answer fails the payer's check, and the node gets no traffic.
+- **Don't replace error pages.** Turn off a proxy's or CDN's own error pages
+  for the node (nginx's `proxy_intercept_errors`, a CDN's custom error pages),
+  and pass `X-Zs-*` response headers through. A payer that reaches you through a
+  relay cannot tell a replaced error from a forged one, so it no longer learns
+  why the request was refused. Pass the node's `Access-Control-Expose-Headers`
+  through too, and don't set your own: a browser can read only the headers it
+  lists, and the web app needs every one the node lists.
+
+Without a nonce, as in the `curl` examples here, you get the plain document.
+
 ### Rotate the owner account
 
 Less common but supported. The owner address is where all USDC settlement

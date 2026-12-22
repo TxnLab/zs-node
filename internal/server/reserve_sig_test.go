@@ -237,6 +237,58 @@ func TestReserveSig_PayerSlotCap429(t *testing.T) {
 	}
 }
 
+// A reserve refused with a strike can't be replayed: a relay that kept the body
+// would strike an honest payer again on every resend, up to a ban.
+func TestReserveSig_AStrikingRefusalConsumesTheNonce(t *testing.T) {
+	check := func(t *testing.T, s *Server, req ticket.ReserveRequest, code string) {
+		t.Helper()
+		// The second strike would ban.
+		s.penaltyBox = abuse.New(abuse.Config{StrikeBudget: 2, SlotCapWeight: 1, NotOptedInWeight: 1, BanBase: time.Hour, MaxBan: time.Hour}, nil)
+		if rec := postReserve(t, s, req); errorCode(t, rec) != code {
+			t.Fatalf("= %d %s, want %s", rec.Code, rec.Body.String(), code)
+		}
+		for range 3 {
+			if rec := postReserve(t, s, req); rec.Code != http.StatusConflict || errorCode(t, rec) != "reserve_replayed" {
+				t.Fatalf("replayed refusal: %d %s, want 409 reserve_replayed", rec.Code, rec.Body.String())
+			}
+		}
+		if banned, _ := s.penaltyBox.Banned(req.PayerAddr); banned {
+			t.Error("replays of one refused reserve banned the payer")
+		}
+	}
+
+	t.Run("over the slot cap", func(t *testing.T) {
+		s, opID, nodeID := newSignedReserveServer(t)
+		s.cfg.Zs.PayerSlotCap = 1
+		payerAddr, signer := newPayer(t)
+		if rec := postReserve(t, s, signedReserve(t, signer, payerAddr, opID, nodeID)); rec.Code != http.StatusOK {
+			t.Fatalf("first reserve: status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		id, err := age.GenerateX25519Identity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		capped := signedReserve(t, signer, payerAddr, opID, nodeID)
+		capped.ProxyRecipient = id.Recipient().String()
+		if err := capped.Sign(context.Background(), signer, payerAddr, opID, nodeID); err != nil {
+			t.Fatal(err)
+		}
+		check(t, s, capped, "payer_slot_cap")
+	})
+	t.Run("not opted in", func(t *testing.T) {
+		s, opID, nodeID := newSignedReserveServer(t)
+		s.cfg.Zs.RequirePayerOptIn = true
+		s.fundsGate = newPayerFundsGate(newFakeOptInChecker(), nil)
+		payerAddr, signer := newPayer(t)
+		check(t, s, signedReserve(t, signer, payerAddr, opID, nodeID), "payer_not_opted_in")
+	})
+	t.Run("no USDC account on Solana", func(t *testing.T) {
+		n := newSolanaNode(t)
+		delete(n.chain.Accounts, n.d.TokenAccount(n.payer.pub()))
+		check(t, n.s, n.request(t), "payer_usdc_account_unusable")
+	})
+}
+
 // End-to-end penalty box: a signature-verified payer in the penalty box is refused
 // 429 reserve_temporarily_banned up front; an unbanned payer is unaffected.
 func TestReserveSig_BannedPayer429(t *testing.T) {

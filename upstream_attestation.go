@@ -196,9 +196,10 @@ func newTinfoilGatewayUpstreamAttestation(client *upstreamattest.Client, lease *
 // and the session blobs ~267 KB, so carrying them would bloat every
 // /v1/zs/attestation fetch — and it would be weaker evidence besides: a payer
 // re-fetching report_url with THEIR OWN nonce gets a freshness guarantee that
-// a recording of ours cannot provide. The node's own verdict is deliberately
-// absent: this block is not bound into report_data, and a verdict is the one
-// thing a payer must never take from the party under appraisal.
+// a recording of ours cannot provide.
+//
+// The quote signs this block (attest.HUpstream), so its order must be stable:
+// the same verdict published in another order would re-mint on every poll.
 //
 // It returns nil on a revoked or lapsed lease rather than the last good
 // verdict. Publishing that would advertise evidence the node has stopped

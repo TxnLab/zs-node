@@ -308,6 +308,7 @@ func TestPrivateListener_OpsRoutesSplit(t *testing.T) {
 		wire.ReceiptHeader,
 		wire.SettleGroupHeader,
 		wire.RelayHopHeader,
+		wire.ErrorSigHeader,
 	} {
 		if !strings.Contains(exposed, want) {
 			t.Errorf("Access-Control-Expose-Headers = %q, missing %q", exposed, want)
