@@ -3158,6 +3158,41 @@ replaces the built-in list. A browser client has no such setting — it needs a
 new bundle — so this is worth reporting rather than working around one proxy at
 a time.
 
+### Payers stop routing to you, and their proxy logs `init_script`
+
+dstack 0.6 has a second root boot hook, `init_script`, which runs before the
+pre-launch script and before Docker. Payers pin its sha256 the same way, and an
+unrecognized one is refused. There are two ways to have one:
+
+- **Phala added it.** Since 2026-12-22 its Cloud API adds a script to a CVM it
+  deploys or updates, whether or not you asked for one. It checks that the
+  `user_config` file the host supplies is signed by Phala for your app, and
+  replaces the file with `{}` if not. A payer trusts it once its proxy or client
+  is on a release that lists it.
+- **You turned one on.** `phala deploy --init-script` and `phala cvms
+  init-scripts` select Phala's named scripts, such as `docker_cleanup`. Payers
+  list none of those, so turn it off.
+
+Every redeploy or update can add or change the script, so while a node is
+serving payers, check that they accept the current one before you update it.
+
+Read what your node runs:
+
+```bash
+curl -s https://<host>/v1/zs/attestation | jq -r .app_compose > app-compose.json
+# how many scripts there are; 0 means this is not your problem:
+jq '.init_script | length' app-compose.json
+# the first one's sha256 ([1] for the second). As above, jq -j and not -r:
+jq -j '.init_script[0]' app-compose.json | sha256sum
+# and to read them:
+jq -r '.init_script[]' app-compose.json
+```
+
+`31bdb7e71f97cdfdbb9360976dfc7bc30edfb4cce58cbfe43e9481db6a5dd605` is the
+`user_config` check. For any other value that you did not turn on yourself, open
+an issue so the script can be read and its digest shipped. There is no payer
+setting that accepts one.
+
 ### `503 stale_attestation` on `/v1/zs/attestation`
 
 The node's evidence is older than `2 × refresh_interval`. Either the
