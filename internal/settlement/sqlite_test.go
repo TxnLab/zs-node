@@ -145,8 +145,9 @@ func TestSQLiteStore_PayerAddrBlankedOnTerminal(t *testing.T) {
 
 func TestSQLiteStore_PayerAckBlankedOnTerminal(t *testing.T) {
 	// The ack is a payer signature, needed only until the settle lands, so
-	// every terminal write drops it as it drops payer_addr. The open's
-	// signature is public on chain and stays.
+	// every terminal write drops it as it drops payer_addr, and with it the
+	// grant that paid, which names the payer too. The open's signature is
+	// public on chain and stays.
 	s := newSQLiteStoreForTest(t)
 	ctx := context.Background()
 	now := time.Unix(1_700_000_000, 0)
@@ -186,11 +187,14 @@ func TestSQLiteStore_PayerAckBlankedOnTerminal(t *testing.T) {
 		},
 	}
 	for id, end := range ended {
-		if err := s.MarkServed(ctx, Entry{TicketID: id, Receipt: freshReceipt(), OpenTxID: "SIG"}); err != nil {
+		if err := s.MarkServed(ctx, Entry{TicketID: id, Receipt: freshReceipt(), OpenTxID: "SIG", GrantID: 42}); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.RecordPayerAck(ctx, id, "ACK"); err != nil {
 			t.Fatal(err)
+		}
+		if open, err := s.Get(ctx, id); err != nil || open.GrantID != 42 {
+			t.Fatalf("%s: grant_id = %d, %v before the end, want 42", id, open.GrantID, err)
 		}
 		end(id)
 		got, err := s.Get(ctx, id)
@@ -200,13 +204,16 @@ func TestSQLiteStore_PayerAckBlankedOnTerminal(t *testing.T) {
 		if got.PayerAck != "" {
 			t.Errorf("%s: payer_ack = %q, want blank", id, got.PayerAck)
 		}
+		if got.GrantID != 0 {
+			t.Errorf("%s: grant_id = %d, want 0", id, got.GrantID)
+		}
 		if got.OpenTxID != "SIG" {
 			t.Errorf("%s: open_tx_id = %q, want SIG", id, got.OpenTxID)
 		}
 	}
 }
 
-func TestSQLiteStore_MigratesDBMissingOpenAndAck(t *testing.T) {
+func TestSQLiteStore_MigratesDBMissingLaterColumns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy-ack.db")
 	ctx := context.Background()
 
@@ -221,6 +228,7 @@ func TestSQLiteStore_MigratesDBMissingOpenAndAck(t *testing.T) {
 		`DROP VIEW IF EXISTS settlement_entries_readable`,
 		`ALTER TABLE settlement_entries DROP COLUMN open_tx_id`,
 		`ALTER TABLE settlement_entries DROP COLUMN payer_ack`,
+		`ALTER TABLE settlement_entries DROP COLUMN grant_id`,
 	} {
 		if _, err := s1.db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("setup %q: %v", stmt, err)
@@ -240,7 +248,7 @@ func TestSQLiteStore_MigratesDBMissingOpenAndAck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get on migrated DB: %v", err)
 	}
-	if got.MaxPrice != 500 || got.OpenTxID != "" || got.PayerAck != "" {
+	if got.MaxPrice != 500 || got.OpenTxID != "" || got.PayerAck != "" || got.GrantID != 0 {
 		t.Fatalf("migrated row = %+v, want the old values and blank new columns", got)
 	}
 	if err := s2.RecordPayerAck(ctx, "t1", "ACK"); err != nil {
@@ -248,6 +256,12 @@ func TestSQLiteStore_MigratesDBMissingOpenAndAck(t *testing.T) {
 	}
 	if got, _ := s2.Get(ctx, "t1"); got.PayerAck != "ACK" {
 		t.Errorf("ack on migrated DB = %q, want ACK", got.PayerAck)
+	}
+	if err := s2.MarkServed(ctx, Entry{TicketID: "t2", Receipt: freshReceipt(), MaxPrice: 700, OpenTxID: "SIG", GrantID: 42}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s2.Get(ctx, "t2"); err != nil || got.MaxPrice != 700 || got.OpenTxID != "SIG" || got.GrantID != 42 {
+		t.Errorf("row written to a migrated DB = %+v, %v", got, err)
 	}
 }
 
@@ -272,12 +286,15 @@ func TestSQLiteStore_SweepBlanksStrandedPayerAddr(t *testing.T) {
 	if err := s1.RecordPayerAck(ctx, "rolled-back", "ACK"); err != nil {
 		t.Fatal(err)
 	}
+	if err := s1.MarkServed(ctx, Entry{TicketID: "rolled-back-grant", Receipt: freshReceipt(), GrantID: 42}); err != nil {
+		t.Fatal(err)
+	}
 	// Reach past the API to write the legacy shape (terminal + payer_addr or
 	// payer_ack set), which the terminal transitions no longer produce.
 	if _, err := s1.db.ExecContext(ctx, `UPDATE settlement_entries SET status='settled' WHERE ticket_id='legacy'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s1.db.ExecContext(ctx, `UPDATE settlement_entries SET status='failed' WHERE ticket_id='rolled-back'`); err != nil {
+	if _, err := s1.db.ExecContext(ctx, `UPDATE settlement_entries SET status='failed' WHERE ticket_id IN ('rolled-back', 'rolled-back-grant')`); err != nil {
 		t.Fatal(err)
 	}
 	before, err := s1.Get(ctx, "legacy")
@@ -305,6 +322,9 @@ func TestSQLiteStore_SweepBlanksStrandedPayerAddr(t *testing.T) {
 	}
 	if rb, err := s2.Get(ctx, "rolled-back"); err != nil || rb.PayerAck != "" {
 		t.Errorf("payer_ack = %q, %v after reopen, want blank (open-time sweep)", rb.PayerAck, err)
+	}
+	if rb, err := s2.Get(ctx, "rolled-back-grant"); err != nil || rb.GrantID != 0 {
+		t.Errorf("grant_id = %d, %v after reopen, want 0 (open-time sweep)", rb.GrantID, err)
 	}
 	if got.Status != StatusSettled {
 		t.Errorf("status = %q, want settled (sweep must not touch status)", got.Status)

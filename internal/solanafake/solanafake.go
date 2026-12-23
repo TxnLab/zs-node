@@ -51,6 +51,14 @@ func (c *Chain) GetAccountInfo(_ context.Context, key solana.PublicKey, _ rpc.Co
 
 func (c *Chain) GetGenesisHash(context.Context) (solana.Hash, error) { return c.Genesis, nil }
 
+// GetMinimumBalanceForRentExemption is Rent.
+func (c *Chain) GetMinimumBalanceForRentExemption(_ context.Context, size uint64, _ rpc.Commitment) (uint64, error) {
+	return Rent(size), nil
+}
+
+// Rent is what the fake cluster asks an account of size bytes to hold.
+func Rent(size uint64) uint64 { return (128 + size) * 6_960 }
+
 // GetProgramAccounts answers with the accounts program owns that pass every
 // filter, in key order, as an RPC answers with the program's accounts alone.
 func (c *Chain) GetProgramAccounts(_ context.Context, program solana.PublicKey, _ rpc.Commitment, filters ...rpc.Filter) ([]rpc.KeyedAccount, error) {
@@ -275,6 +283,33 @@ func TicketAccount(program solana.PublicKey, t zsescrow.Ticket) *rpc.Account {
 	copy(b[163:], t.Node[:])
 	copy(b[227:], t.RentPayer[:])
 	copy(b[268:], t.TicketID[:])
+	return &rpc.Account{Owner: program, Data: b}
+}
+
+// GrantAccount is g's account on program, holding the rent of tickets tickets
+// above its own.
+func GrantAccount(program solana.PublicKey, g zsescrow.Grant, tickets uint64) *rpc.Account {
+	b := account("Grant", zsescrow.GrantSize)
+	b[10] = byte(g.Status)
+	copy(b[11:], g.Owner[:])
+	for i, v := range []uint64{g.ID, g.OpenTickets, g.KeyCount, uint64(g.ExpiresAt), g.DailyLimit, uint64(g.WindowStart), g.WindowSpent} {
+		binary.LittleEndian.PutUint64(b[43+8*i:], v)
+	}
+	for i, op := range g.Operators {
+		binary.LittleEndian.PutUint64(b[99+8*i:], op)
+	}
+	return &rpc.Account{Owner: program, Data: b, Lamports: Rent(zsescrow.GrantSize) + tickets*Rent(zsescrow.TicketSize)}
+}
+
+// GrantKeyAccount is k's account on program.
+func GrantKeyAccount(program solana.PublicKey, k zsescrow.GrantKey) *rpc.Account {
+	b := account("GrantKey", zsescrow.GrantKeySize)
+	b[10] = byte(k.Status)
+	copy(b[11:], k.Grant[:])
+	copy(b[43:], k.Agent[:])
+	for i, v := range []uint64{uint64(k.ExpiresAt), k.MaxPerTicket, k.DailyLimit, uint64(k.WindowStart), k.WindowSpent, k.TotalLimit, k.TotalSpent, k.MaxOpenTickets, k.OpenTickets} {
+		binary.LittleEndian.PutUint64(b[75+8*i:], v)
+	}
 	return &rpc.Account{Owner: program, Data: b}
 }
 

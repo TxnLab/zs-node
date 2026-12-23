@@ -250,16 +250,21 @@ func (s *solanaReserve) composeSettle(ctx context.Context, tk *zsescrow.Ticket, 
 		func(end zsescrow.Ending) solana.Instruction { return s.d.SettleCooperative(end, fields) })
 }
 
-// refundFallback passes the treasury's USDC account, writable, when the
-// payer's token account can't take the settle's refund, which the program
-// then forfeits there, as the payer's wallet does for its own endings.
+// refundFallback passes the treasury's USDC account, writable, when the token
+// account of the payer, or of the grant that paid, can't take the settle's
+// refund, which the program then forfeits there, as the payer's wallet does
+// for its own endings.
 // Otherwise the settle leaves it out: a write lock on the one protocol-wide
 // account would put every settle in one lane. The treasury is read from the
 // Config now, since set_config can move it.
 func (s *solanaReserve) refundFallback(ctx context.Context, e *zsescrow.Ending) error {
-	ok, err := tokenAccountChecker{s.rail.RPC, s.d}.IsPayerOptedIn(ctx, e.Payer.String())
+	refundTo := e.Payer
+	if !e.Grant.IsZero() {
+		refundTo = e.Grant
+	}
+	ok, err := tokenAccountChecker{s.rail.RPC, s.d}.IsPayerOptedIn(ctx, refundTo.String())
 	if err != nil {
-		return fmt.Errorf("read the payer's token account: %w", err)
+		return fmt.Errorf("read the refund's token account: %w", err)
 	}
 	if ok {
 		return nil

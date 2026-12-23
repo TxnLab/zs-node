@@ -72,7 +72,8 @@ CREATE TABLE IF NOT EXISTS settlement_entries (
     lapse_unconfirmed_attempts INTEGER NOT NULL DEFAULT 0,
     lapse_not_before INTEGER NOT NULL DEFAULT 0,
     open_tx_id       TEXT NOT NULL DEFAULT '',
-    payer_ack        TEXT NOT NULL DEFAULT ''
+    payer_ack        TEXT NOT NULL DEFAULT '',
+    grant_id         INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_settlement_claim
@@ -90,7 +91,7 @@ CREATE INDEX IF NOT EXISTS idx_settlement_purge
 
 	// allCols is the column list in the order scanEntry expects. Keep
 	// these in lockstep — adding a column means bumping both.
-	allCols = "ticket_id, receipt_json, max_price, payer_addr, served_at, status, settle_tx_id, attempts, last_error, last_attempt, not_before, updated_at, expires_at, lapse_deadline, lapse_tx_id, lapse_attempts, lapse_too_early_attempts, lapse_unconfirmed_attempts, lapse_not_before, operator_addr, payer_refund, ack_tx_id, open_tx_id, payer_ack"
+	allCols = "ticket_id, receipt_json, max_price, payer_addr, served_at, status, settle_tx_id, attempts, last_error, last_attempt, not_before, updated_at, expires_at, lapse_deadline, lapse_tx_id, lapse_attempts, lapse_too_early_attempts, lapse_unconfirmed_attempts, lapse_not_before, operator_addr, payer_refund, ack_tx_id, open_tx_id, payer_ack, grant_id"
 
 	// sqliteReadableView projects the timestamp columns through SQLite's
 	// strftime() to UTC ISO-8601 strings with millisecond precision so
@@ -213,6 +214,7 @@ func OpenSQLiteStore(path string) (*SQLiteStore, error) {
 		{name: "ack_tx_id", sql: "TEXT NOT NULL DEFAULT ''"},
 		{name: "open_tx_id", sql: "TEXT NOT NULL DEFAULT ''"},
 		{name: "payer_ack", sql: "TEXT NOT NULL DEFAULT ''"},
+		{name: "grant_id", sql: "INTEGER NOT NULL DEFAULT 0"},
 	}); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlite migrate: %w", err)
@@ -221,13 +223,13 @@ func OpenSQLiteStore(path string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlite readable view: %w", err)
 	}
-	// One-shot retention sweep: blank payer_addr and payer_ack on
+	// One-shot retention sweep: blank payer_addr, payer_ack and grant_id on
 	// already-terminal rows written before this became the norm, or by an
 	// older binary after a rollback (MarkSettled/MarkLapseSettled/MarkFailed
-	// now blank both on the terminal transition). Idempotent — a second run
+	// now blank them on the terminal transition). Idempotent — a second run
 	// matches nothing.
 	if _, err := db.ExecContext(context.Background(),
-		`UPDATE settlement_entries SET payer_addr = '', payer_ack = '' WHERE status IN ('settled','failed') AND (payer_addr <> '' OR payer_ack <> '')`,
+		`UPDATE settlement_entries SET payer_addr = '', payer_ack = '', grant_id = 0 WHERE status IN ('settled','failed') AND (payer_addr <> '' OR payer_ack <> '' OR grant_id <> 0)`,
 	); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlite payer_addr sweep: %w", err)
@@ -349,7 +351,7 @@ func (s *SQLiteStore) MarkServed(ctx context.Context, entry Entry) error {
 
 	res, err := s.db.ExecContext(ctx, `
         INSERT OR IGNORE INTO settlement_entries (`+allCols+`)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.TicketID, string(receiptJSON), entry.MaxPrice, entry.PayerAddr,
 		encodeTime(entry.ServedAt), string(entry.Status), entry.SettleTxID, entry.Attempts,
 		entry.LastError, encodeTime(entry.LastAttempt), encodeTime(entry.NotBefore), encodeTime(entry.UpdatedAt),
@@ -357,6 +359,7 @@ func (s *SQLiteStore) MarkServed(ctx context.Context, entry Entry) error {
 		entry.LapseAttempts, entry.LapseTooEarlyAttempts, entry.LapseUnconfirmedAttempts,
 		encodeTime(entry.LapseNotBefore),
 		entry.OperatorAddr, entry.PayerRefund, entry.AckTxID, entry.OpenTxID, entry.PayerAck,
+		entry.GrantID,
 	)
 	if err != nil {
 		return fmt.Errorf("sqlite: MarkServed: %w", err)
@@ -436,10 +439,11 @@ func (s *SQLiteStore) MarkSettled(ctx context.Context, ticketID string, payerRef
 	// up to the settle submit + inner-refund read (settledPayerRefund, which
 	// has already run by now), and the payer address is a stable pseudonym we
 	// don't retain past the request lifecycle. The derived view columns and
-	// the arithmetic refund fallback (payerRefundFor) don't reference it.
+	// the arithmetic refund fallback (payerRefundFor) don't reference it. A
+	// grant names its owner and agents just as well, so grant_id goes too.
 	res, err := s.db.ExecContext(ctx, `
         UPDATE settlement_entries
-        SET status = ?, payer_refund = ?, last_error = '', payer_addr = '', payer_ack = '', updated_at = ?
+        SET status = ?, payer_refund = ?, last_error = '', payer_addr = '', payer_ack = '', grant_id = 0, updated_at = ?
         WHERE ticket_id = ? AND status = ?`,
 		string(StatusSettled), payerRefund, encodeTime(at), ticketID, string(StatusSettling))
 	if err != nil {
@@ -460,7 +464,7 @@ func (s *SQLiteStore) MarkFailed(ctx context.Context, ticketID string, markErr e
 	// Blank payer_addr — failed is terminal and needs no refund lookup.
 	res, err := s.db.ExecContext(ctx, `
         UPDATE settlement_entries
-        SET status = ?, last_error = ?, payer_addr = '', payer_ack = '', updated_at = ?
+        SET status = ?, last_error = ?, payer_addr = '', payer_ack = '', grant_id = 0, updated_at = ?
         WHERE ticket_id = ?`,
 		string(StatusFailed), markErr.Error(), encodeTime(at), ticketID)
 	if err != nil {
@@ -633,7 +637,7 @@ func (s *SQLiteStore) MarkLapseSettled(ctx context.Context, ticketID string, pay
 	// Blank payer_addr on this terminal write — same rationale as MarkSettled.
 	res, err := s.db.ExecContext(ctx, `
         UPDATE settlement_entries
-        SET status = ?, payer_refund = ?, last_error = '', payer_addr = '', payer_ack = '', updated_at = ?
+        SET status = ?, payer_refund = ?, last_error = '', payer_addr = '', payer_ack = '', grant_id = 0, updated_at = ?
         WHERE ticket_id = ? AND status = ?`,
 		string(StatusSettled), payerRefund, encodeTime(at), ticketID, string(StatusLapseSettling))
 	if err != nil {
@@ -830,6 +834,7 @@ func scanEntry(row interface{ Scan(...any) error }) (Entry, error) {
 		&e.AckTxID,
 		&e.OpenTxID,
 		&e.PayerAck,
+		&e.GrantID,
 	)
 	if err != nil {
 		return Entry{}, err

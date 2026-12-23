@@ -63,6 +63,7 @@ type ticketEntry struct {
 	admittedUntil     time.Time                  // open-call admission deadline (now + ticket_ttl)
 	ticketExpiresAt   time.Time                  // signed Ticket.ExpiresAt (now + expires_after_for(model))
 	consumed          bool                       // single-use: a paying request flips this; replays fail
+	grant             payingGrant                // the spending grant that pays, zero for the payer's own money
 	openOffer         solanaOffer                // Solana: the open offer the node signed at reserve; zero on Algorand
 	free              bool                       // Solana: a free turn, which opens nothing and, once consumed, holds one of freeCap's places
 	credit            heldCredit                 // Solana: the verified credit a free turn's reserve carried, spent at Consume; zero for none
@@ -378,6 +379,9 @@ type ReserveParams struct {
 	// accepts a receipt only bound to the same deployment as its ticket, so
 	// buildReceipt reads it back from here.
 	Deployment ticket.DeploymentID
+	// Grant is the spending grant the reserve named, whose agent PayerAddr
+	// then is. The open must be from it and the ledger row names it.
+	Grant payingGrant
 	// Free marks a free Solana turn: it opens nothing, so admission takes no
 	// open and the receipt leaves no settlement row, and once consumed it
 	// counts against the store's free cap.
@@ -471,6 +475,7 @@ func (s *ticketStore) reserve(ticketID string, p ReserveParams) (ticketExpiresAt
 		deployment:        p.Deployment,
 		admittedUntil:     admittedUntil,
 		ticketExpiresAt:   ticketExpiresAt,
+		grant:             p.Grant,
 		free:              p.Free,
 		credit:            p.FreeCredit,
 	}
@@ -592,6 +597,7 @@ func (s *ticketStore) Consume(ticketID string) (*ConsumedTicket, error) {
 		SigVerified:       entry.sigVerified,
 		Deployment:        entry.deployment,
 		ExpiresAt:         entry.ticketExpiresAt,
+		Grant:             entry.grant,
 		OpenOffer:         entry.openOffer,
 		Free:              entry.free,
 		Credited:          entry.credit.key != "",
@@ -661,6 +667,8 @@ type ConsumedTicket struct {
 	// of it. NOT the open-call admission window — that's local to the
 	// ticketStore and was already enforced by Consume.
 	ExpiresAt time.Time
+	// Grant is the spending grant that pays; see ReserveParams.Grant.
+	Grant payingGrant
 	// OpenOffer is the Solana open offer the node signed for this ticket,
 	// which the payer's handed-over open must match byte for byte.
 	OpenOffer solanaOffer

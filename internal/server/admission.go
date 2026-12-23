@@ -274,7 +274,17 @@ func (s *Server) verifyPaymentGroup(ctx context.Context, rc *requestContext) err
 	// see decodeOpenPayerAddrArg's argPayerAddr = 4). Decode it up-front
 	// so we can pass it to VerifyOpenAppCall and stash it on the request
 	// context for safety_identifier injection.
-	payerAddr, err := decodeOpenPayerAddrArg(appStx)
+	//
+	// openFromGrant() has the grant's id there and no payer: the contract
+	// takes the agent from gtxn[0]'s sender. The reserve's payer is that
+	// agent. The node built gtxn[0] for it, the group id it signed commits to
+	// that transaction, and a reserve naming a grant is always signed.
+	var payerAddr types.Address
+	if rc.admitted.Grant.none() {
+		payerAddr, err = decodeOpenPayerAddrArg(appStx)
+	} else {
+		payerAddr, err = types.DecodeAddress(rc.admitted.PayerAddr)
+	}
 	if err != nil {
 		return refusePayment("open app call malformed", err)
 	}
@@ -305,6 +315,7 @@ func (s *Server) verifyPaymentGroup(ctx context.Context, rc *requestContext) err
 		OperatorID:      s.cfg.Zs.OperatorID,
 		NodeID:          s.cfg.Zs.NodeID,
 		PayerAddr:       payerAddr,
+		GrantID:         rc.admitted.Grant.id,
 		MaxPrice:        rc.admitted.MaxPrice,
 		NodeSigningAddr: operatorSigningAddr,
 	}); err != nil {
@@ -470,7 +481,9 @@ func (s *Server) awaitMempoolAppCall(ctx context.Context, appTxID string) (types
 // the contract's TEAL before accepting the group into its pool, so a clean
 // submit admits. A contract revert is refused like a pool-rejected open,
 // naming only a category, because algod's text names the payer and its
-// balances.
+// balances. A limit of a grant's that another ticket reached first is usually
+// "contract": the ABI proto embeds is from before grants, so it names none of
+// their asserts, and can take one for an assert its older program had there.
 //
 // Any other 400 is checked against the pool once before it is believed: algod
 // also answers 400 to a group it already holds, which the algod client's

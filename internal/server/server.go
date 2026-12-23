@@ -97,6 +97,12 @@ type Server struct {
 	// construction stays a single, explicit step.
 	freeQuotaEscrow freeAllowanceReader
 
+	// grants says whether the spending grant a reserve names would pay for its
+	// ticket. NIL when the deployed Algorand app has no grants, and a reserve
+	// naming one is then refused: here nil means "refuse", since an open from
+	// a grant would revert. See grant_gate.go.
+	grants *grantGate
+
 	// penaltyBox bans a payer that persistently grabs reserve slots without
 	// paying (reserve-and-abandon) or repeatedly trips the per-payer slot cap.
 	// Nil when zs.reserve_abuse_ban is off; only proven (signature-
@@ -604,9 +610,18 @@ func NewWithOptions(cfg *config.Config, log *slog.Logger, provider llm.Provider,
 		// fails closed on every free reserve against an app predating the
 		// feature — see StartFreeQuotaGate.
 		s.freeQuotaEscrow = opts.Escrow
+		// RefreshConfig read HasGrants off the deployed program at boot, so an
+		// app updated since gains grants at the node's next start.
+		if opts.Escrow.HasGrants {
+			s.grants = newGrantGate(algorandGrants(opts.Escrow), nil)
+		} else if cfg.Zs.EscrowAppID != 0 && !cfg.Zs.RelayOnly {
+			log.Info("the deployed escrow app has no spending grants; reserves naming one are refused until this node restarts on an app that has them",
+				slog.Uint64("escrow_app_id", cfg.Zs.EscrowAppID))
+		}
 	}
 	if opts.Solana != nil {
 		s.solana = newSolanaReserve(*opts.Solana, log)
+		s.grants = newGrantGate(solanaGrants(opts.Solana.RPC, s.solana.d), nil)
 		tokens, inFlight := freeShare(opts.Solana.FreeDailyTokens, opts.Solana.FreeMaxInFlight,
 			opts.Solana.FreeUncreditedShare, len(opts.Solana.FreeCreditIssuers) > 0)
 		s.freeBudget = newFreeBudget(opts.Solana.FreeDailyTokens, tokens, nil)

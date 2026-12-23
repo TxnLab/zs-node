@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"sync"
@@ -21,7 +22,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/TxnLab/zerosignal/go/freecredit"
+	"github.com/TxnLab/zerosignal/go/grant"
 	"github.com/TxnLab/zerosignal/go/settle"
+	"github.com/TxnLab/zerosignal/go/solana"
+	"github.com/TxnLab/zerosignal/go/solana/rpc"
+	"github.com/TxnLab/zerosignal/go/solana/zsescrow"
 	"github.com/TxnLab/zerosignal/go/ticket"
 	"github.com/TxnLab/zerosignal/go/wire"
 	"github.com/TxnLab/zerosignal/go/zs"
@@ -185,14 +190,13 @@ func (n *payerNode) client(t *testing.T, ctx context.Context, l *localnet) *zs.C
 // operators ids names.
 func (l *localnet) payerClient(t *testing.T, ctx context.Context, payer solKey, privacy zs.Privacy, ids ...uint64) *zs.Client {
 	t.Helper()
-	return l.payerClientWith(t, ctx, payer, privacy, zs.FreeCredits{}, ids...)
+	return l.payerClientWith(t, ctx, payer, privacy, nil, ids...)
 }
 
-// payerClientWith is payerClient fetching free credits from credits'
-// issuers.
-func (l *localnet) payerClientWith(t *testing.T, ctx context.Context, payer solKey, privacy zs.Privacy, credits zs.FreeCredits, ids ...uint64) *zs.Client {
+// payerClientWith is payerClient on a Config edit changes.
+func (l *localnet) payerClientWith(t *testing.T, ctx context.Context, payer solKey, privacy zs.Privacy, edit func(*zs.Config), ids ...uint64) *zs.Client {
 	t.Helper()
-	c, err := zs.New(ctx, zs.Config{
+	cfg := zs.Config{
 		SolanaSigner: payerKey{payer},
 		Network: zs.Network{Rail: ticket.RailSolana, Solana: zs.SolanaNetwork{
 			Cluster: zs.SolanaClusterLocalnet, RPCEndpoint: l.endpoint, Program: l.d.Program,
@@ -201,8 +205,11 @@ func (l *localnet) payerClientWith(t *testing.T, ctx context.Context, payer solK
 		AllowPrivateHosts: new(true),
 		DisableTEE:        true,
 		Discovery:         zs.Discovery{OperatorIDs: ids},
-		FreeCredits:       credits,
-	})
+	}
+	if edit != nil {
+		edit(&cfg)
+	}
+	c, err := zs.New(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,6 +391,72 @@ func (is *localIssuer) Issue(_ context.Context, _ ticket.DeploymentID, epoch fre
 	return out, nil
 }
 
+// An agent key with no account on chain buys a turn from a grant through the
+// real program: the node opens the ticket from the grant, the agent's ack
+// settles it, the refund goes back to the grant, and the agent still has no
+// account. Once the owner lowers the key's limit, the node refuses a reserve
+// with the grant's reason, read from the program's own accounts.
+func TestSolanaLocalnet_AgentSpendsFromAGrant(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	l := dialLocalnet(t, ctx)
+	n := l.payerNode(t, ctx, 0)
+	const funded = 1_000_000
+	agent, grantOwner := newSolKey(t), newSolKey(t)
+	account := l.d.Grant(grantOwner.pub(), 1)
+	expires := time.Now().Add(time.Hour).Unix()
+	limits := zsescrow.GrantKeyLimits{ExpiresAt: expires, MaxPerTicket: funded, DailyLimit: math.MaxUint64, TotalLimit: math.MaxUint64, MaxOpenTickets: 2}
+	l.airdrop(t, ctx, grantOwner.pub(), 2_000_000_000)
+	l.send(t, ctx, []solana.Instruction{
+		l.d.CreateGrant(grantOwner.pub(), 1, zsescrow.GrantTerms{ExpiresAt: expires, DailyLimit: math.MaxUint64}),
+		l.d.AddGrantKey(grantOwner.pub(), account, agent.pub(), limits),
+		solana.SystemTransfer(grantOwner.pub(), account, 2*l.ticketRent(t, ctx)),
+	}, grantOwner)
+	l.mintUSDC(t, ctx, account, funded)
+
+	c := l.payerClientWith(t, ctx, agent, zs.PrivacyDirect, func(cfg *zs.Config) { cfg.GrantID = account.String() }, n.operatorID)
+	body, _ := json.Marshal(map[string]any{
+		"model":      "gpt-test",
+		"messages":   []any{map[string]string{"role": "user", "content": "say hello"}},
+		"max_tokens": 50,
+	})
+	s := c.Stream(ctx, zs.Request{Endpoint: zs.EndpointChatCompletions, Body: body})
+	text, err := s.Text()
+	if err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	set, err := s.Wait(ctx)
+	if err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+	if text != payerReply {
+		t.Errorf("text = %q, want %q", text, payerReply)
+	}
+	if set.Kind != zs.SettleAtomic || set.Frozen {
+		t.Errorf("settlement = %+v, want the node's settle on the agent's ack", set)
+	}
+	n.waitSettled(t, ctx, set.TicketID)
+	row, err := n.s.settlement.Get(ctx, set.TicketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fees := settle.ComputeFeeBreakdown(row.Receipt.AmountCharged, row.MaxPrice, uint64(l.config.FeeBps), 0)
+	if paid := funded - l.usdc(t, ctx, account); paid != fees.TotalDebit {
+		t.Errorf("the grant paid %d, want the receipt's %d and its fee, %d", paid, row.Receipt.AmountCharged, fees.TotalDebit)
+	}
+	if _, err := l.rpc.GetAccountInfo(ctx, agent.pub(), rpc.Confirmed); !errors.Is(err, rpc.ErrNotFound) {
+		t.Errorf("the agent's account = %v, want none", err)
+	}
+
+	limits.TotalLimit = 1
+	l.send(t, ctx, []solana.Instruction{l.d.UpdateGrantKey(grantOwner.pub(), account, agent.pub(), limits)}, grantOwner)
+	// Asked directly, since the payer reads the limit itself and wouldn't ask,
+	// and by a gate with no reading from before the change.
+	n.payer, n.grant = agent, account
+	n.s.grants = newGrantGate(solanaGrants(l.rpc, l.d), nil)
+	wantRefused(t, postReserve(t, n.s, n.request(t)), http.StatusForbidden, string(grant.ReasonOverKeyTotalLimit))
+}
+
 // Proto's Go payer fetches credits from an issuer the node advertises and
 // spends one on each free turn: the node verifies each against the real
 // deployment and its own routing pair, spends it at the turn, and counts the
@@ -395,8 +468,9 @@ func TestSolanaLocalnet_PayerSpendsAFreeCredit(t *testing.T) {
 	n := l.payerNode(t, ctx, 1_000_000)
 	is := &localIssuer{testIssuer: newTestIssuer(t, n.deployment), t: t}
 	n.trust(nil, is.key())
-	c := l.payerClientWith(t, ctx, n.payer, zs.PrivacyDirect,
-		zs.FreeCredits{Issuers: map[string]zs.CreditIssuer{base64.StdEncoding.EncodeToString(is.key()): is}}, n.operatorID)
+	c := l.payerClientWith(t, ctx, n.payer, zs.PrivacyDirect, func(cfg *zs.Config) {
+		cfg.FreeCredits = zs.FreeCredits{Issuers: map[string]zs.CreditIssuer{base64.StdEncoding.EncodeToString(is.key()): is}}
+	}, n.operatorID)
 	for i := range 2 {
 		body, _ := json.Marshal(map[string]any{
 			"model":      freeModel,

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -191,7 +192,7 @@ func TestChainNodeReader_ReadsTheNamedNodeBox(t *testing.T) {
 			t.Errorf("box name %q is not b64: %v", r.URL.Query().Get("name"), err)
 		}
 		gotName = raw
-		http.NotFound(w, r)
+		http.Error(w, `{"message":"box not found"}`, http.StatusNotFound)
 	}))
 	t.Cleanup(srv.Close)
 	ac, err := algod.NewClient(srv.URL, "")
@@ -201,7 +202,7 @@ func TestChainNodeReader_ReadsTheNamedNodeBox(t *testing.T) {
 
 	node, err := chainNodeReader(42, ac)(t.Context(), 7, 3)
 	if err != nil {
-		t.Fatalf("a 404 is an unregistered node, not an error: %v", err)
+		t.Fatalf("a missing box is an unregistered node, not an error: %v", err)
 	}
 	if node != nil {
 		t.Fatalf("node = %+v, want nil for a missing box", node)
@@ -330,6 +331,30 @@ func TestPrintRefundInactiveSummary(t *testing.T) {
 			t.Fatalf("summary missing %q:\n%s", want, out)
 		}
 	}
+
+	// A grant's ticket refunds the grant, never the agent, who holds nothing.
+	box.GrantID = 42
+	buf.Reset()
+	printRefundInactiveSummary(&buf, 999, id, box)
+	if out := buf.String(); !strings.Contains(out, "(ALGO) to spending grant 42\n") {
+		t.Errorf("the summary doesn't say the grant is refunded:\n%s", out)
+	}
+}
+
+// The contract reverts an ending that doesn't name the ticket's grant.
+func TestEndingArgsCarryTheTicket(t *testing.T) {
+	id := bytes.Repeat([]byte{0x11}, 16)
+	box := &escrow.TicketRecord{OperatorID: 7, NodeID: 2, OperatorOwnerAddr: "OWNER", PayerAddr: "AGENT", GrantID: 42}
+	if got, want := refundInactiveArgs(id, box), (escrow.RefundInactiveArgs{
+		TicketIDRaw: id, OperatorID: 7, NodeID: 2, PayerAddr: "AGENT", GrantID: 42,
+	}); !reflect.DeepEqual(got, want) {
+		t.Errorf("refundInactive args = %+v, want %+v", got, want)
+	}
+	if got, want := settleLapsedArgs(id, box), (escrow.SettleLapsedArgs{
+		TicketIDRaw: id, OperatorID: 7, NodeID: 2, OperatorOwnerAddr: "OWNER", PayerAddr: "AGENT", GrantID: 42,
+	}); !reflect.DeepEqual(got, want) {
+		t.Errorf("settleLapsed args = %+v, want %+v", got, want)
+	}
 }
 
 func TestBuildImportEntry(t *testing.T) {
@@ -338,6 +363,7 @@ func TestBuildImportEntry(t *testing.T) {
 	box := &escrow.TicketRecord{
 		PayerAddr: "PAYERADDR",
 		MaxPrice:  5_000,
+		GrantID:   42,
 		ExpiresAt: uint64(expires.Unix()),
 		Status:    escrow.StatusOpen,
 	}
@@ -357,6 +383,9 @@ func TestBuildImportEntry(t *testing.T) {
 		}
 		if e.PayerAddr != "PAYERADDR" {
 			t.Fatalf("PayerAddr = %q, want PAYERADDR", e.PayerAddr)
+		}
+		if e.GrantID != 42 {
+			t.Fatalf("GrantID = %d, want the box's 42", e.GrantID)
 		}
 		if !e.ServedAt.Equal(now) {
 			t.Fatalf("ServedAt = %v, want %v", e.ServedAt, now)
@@ -466,6 +495,16 @@ func TestFormatEntryRowAndDetail(t *testing.T) {
 		}
 	}
 
+	if strings.Contains(out, "grant_id") {
+		t.Errorf("a payer's own ticket names a grant:\n%s", out)
+	}
+	e.GrantID = 42
+	buf.Reset()
+	printEntryDetail(&buf, e)
+	if !strings.Contains(buf.String(), "grant_id         42\n") {
+		t.Errorf("detail doesn't name the grant:\n%s", buf.String())
+	}
+
 	// Lapse fields surface when the entry is in a lapse state.
 	e.Status = settlement.StatusPendingLapse
 	e.LapseDeadline = now.Add(5 * time.Minute)
@@ -500,6 +539,14 @@ func TestPrintImportSummary(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("summary missing %q:\n%s", want, out)
 		}
+	}
+
+	// Both halves name a grant: the ticket box's and the entry's.
+	box.GrantID, e.GrantID = 42, 42
+	buf.Reset()
+	printImportSummary(&buf, 999, box, e, "")
+	if got := strings.Count(buf.String(), "  grant_id         42\n"); got != 2 {
+		t.Errorf("the grant is named %d times, want 2:\n%s", got, buf.String())
 	}
 }
 

@@ -448,6 +448,7 @@ func (d *Driver) submitAndRecord(ctx context.Context, entry Entry) {
 		AuxOutputCount:     r.AuxOutputCount,
 		AsOperator:         true, // node's settlement driver is always the operator side
 		PayerAddr:          entry.PayerAddr,
+		GrantID:            entry.GrantID,
 		OperatorOwnerAddr:  d.cfg.OperatorOwnerAddr,
 		OperatorID:         d.cfg.OperatorID,
 		NodeID:             d.cfg.NodeID,
@@ -860,6 +861,7 @@ func (d *Driver) submitLapseAndRecord(ctx context.Context, entry Entry) {
 		NodeID:            d.cfg.NodeID,
 		OperatorOwnerAddr: d.cfg.OperatorOwnerAddr,
 		PayerAddr:         entry.PayerAddr,
+		GrantID:           entry.GrantID,
 	}, d.cfg.Signer, d.cfg.SignerAddr)
 	if err != nil {
 		d.handleLapseError(ctx, entry, err)
@@ -1213,11 +1215,16 @@ func lapseDeadlineFor(expiresAt time.Time, lapse time.Duration, now time.Time) t
 // A refund the contract forfeited to the treasury (the payer can't hold USDC)
 // has no payer axfer either, so it also reads as an authoritative 0, which is
 // what the payer received.
-func (d *Driver) payerRefundFromInners(ctx context.Context, ticketID, txid, payerAddr string) (uint64, bool) {
-	if txid == "" || payerAddr == "" {
+//
+// A grant's refund stays in the contract, credited back to the grant, so it is
+// what the payout and the fee, the only transfers then, left of max_price. A
+// transaction with neither may be a settle that charged nothing or no
+// finalizer at all, and payerRefundFor is exact for the first.
+func (d *Driver) payerRefundFromInners(ctx context.Context, entry Entry, txid string) (uint64, bool) {
+	if txid == "" || entry.PayerAddr == "" {
 		return 0, false
 	}
-	payer, err := types.DecodeAddress(payerAddr)
+	payer, err := types.DecodeAddress(entry.PayerAddr)
 	if err != nil {
 		return 0, false
 	}
@@ -1225,7 +1232,16 @@ func (d *Driver) payerRefundFromInners(ctx context.Context, ticketID, txid, paye
 	if err != nil || info.ConfirmedRound == 0 {
 		return 0, false
 	}
-	d.warnForfeitedPayout(ticketID, txid, info.InnerTxns)
+	d.warnForfeitedPayout(entry.TicketID, txid, info.InnerTxns)
+	if entry.GrantID != 0 {
+		var paid uint64
+		for _, inner := range info.InnerTxns {
+			if txn := inner.Transaction.Txn; txn.Type == types.AssetTransferTx {
+				paid += txn.AssetAmount
+			}
+		}
+		return entry.MaxPrice - min(paid, entry.MaxPrice), paid > 0
+	}
 	for _, inner := range info.InnerTxns {
 		txn := inner.Transaction.Txn
 		if txn.Type == types.AssetTransferTx && txn.AssetReceiver == payer {
@@ -1274,12 +1290,12 @@ func (d *Driver) warnForfeitedPayout(ticketID, txid string, inners []models.Pend
 // the driver runs, so submitAndRecord never captured a snapshot to fall on).
 func (d *Driver) settledPayerRefund(ctx context.Context, entry Entry, freshTxIDs ...string) uint64 {
 	for _, txid := range freshTxIDs {
-		if v, ok := d.payerRefundFromInners(ctx, entry.TicketID, txid, entry.PayerAddr); ok {
+		if v, ok := d.payerRefundFromInners(ctx, entry, txid); ok {
 			return v
 		}
 	}
 	for _, txid := range []string{entry.AckTxID, entry.SettleTxID, entry.LapseTxID} {
-		if v, ok := d.payerRefundFromInners(ctx, entry.TicketID, txid, entry.PayerAddr); ok {
+		if v, ok := d.payerRefundFromInners(ctx, entry, txid); ok {
 			return v
 		}
 	}
