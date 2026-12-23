@@ -145,9 +145,10 @@ type Server struct {
 
 	// settleDay is the lower bound on the day this node last settled,
 	// maintained by the settlement driver. The settle-group composers read
-	// it to size the group's op-up fee to the revenue-ring catch-up work a
-	// long-idle node's next settle will run. nil is safe — the composers then
-	// fund a fixed op-up of headroom.
+	// it to size the group's op-up fee to the revenue-ring work the settle
+	// will run: one op-up on the node's first settle of a UTC day, more after
+	// idle days. nil is safe — the composers then fund a fixed op-up of
+	// headroom.
 	settleDay *settlement.SettleDayTracker
 
 	// oracle supplies the live ALGO/USD price returned to the proxy

@@ -2707,7 +2707,7 @@ func TestDriver_PreflightOpen_StateReader_HappyPath(t *testing.T) {
 // been. The driver observes only in the first case.
 func TestDriver_ExternallyFinalized_SettleDayTracker(t *testing.T) {
 	const day = uint64(20_000)
-	servedAt := dayStart(day)
+	servedAt := midday(day)
 
 	cases := []struct {
 		name      string
@@ -2738,11 +2738,11 @@ func TestDriver_ExternallyFinalized_SettleDayTracker(t *testing.T) {
 			drv.tickOnce(ctx)
 
 			// Probe on the same day, where the two outcomes actually differ:
-			// warm ⇒ the tracker knows the boxes carry `day`, so no catch-up
-			// loop runs and the group funds ZERO op-ups; cold ⇒ it falls back
-			// to the unknown-tracker headroom slot. (A later probe day would
-			// not discriminate — a 2-day gap also costs exactly one op-up.)
-			got := tracker.GapOpUps(dayStart(day))
+			// warm ⇒ the tracker knows the boxes carry `day`, so neither ring
+			// moves and the group funds ZERO op-ups; cold ⇒ it falls back to
+			// the unknown-tracker headroom slot. (The next day would not
+			// discriminate — a day change also costs exactly one op-up.)
+			got := tracker.GapOpUps(midday(day))
 			want := uint64(unknownGapOpUps)
 			if tc.wantWarm {
 				want = 0

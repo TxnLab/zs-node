@@ -4127,10 +4127,11 @@ zs:
   settles for **2**; a request **billed 0** fires only the refund and
   settles for **3**. Most failures are billed 0 — every failure caused by
   your own infrastructure is (see [When a failed request still
-  bills](#when-a-failed-request-still-bills)), so those settle for 3. It goes above 5 only on a
-  node's first settle after several idle days, which additionally funds
-  the revenue-ring catch-up op-ups — a one-off that amortizes across the
-  requests that follow.
+  bills](#when-a-failed-request-still-bills)), so those settle for 3. A
+  node's first settles of each UTC day cost 1 more, or up to 4 more after
+  weeks idle, to bring its daily revenue history up to date. That lasts
+  until the node sees one of the day's settles finish, usually under a
+  minute.
 
   Set `algo_txns` to the count of `minTxnFee` units to recover; the node
   converts it to microUSDC at reserve using its cached ALGO/USD oracle —

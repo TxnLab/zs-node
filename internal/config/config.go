@@ -2141,9 +2141,9 @@ const defaultMinChargeOutputTokens uint64 = 1_000
 //     disbursement inners (refund, payout, treasury fee), with
 //     no op-up. The fee is sized to the inners that actually
 //     fire, so a free model settles at 2 and a zero-charge
-//     failed request at 3; it exceeds 5 only on a first settle
-//     after a multi-day idle, which funds the revenue-ring
-//     catch-up op-ups and amortizes over later requests.
+//     failed request at 3; it exceeds 5 only on a node's first
+//     settles of a UTC day, which fund one op-up to advance its
+//     daily-revenue ring, or more after a multi-day idle.
 //     ⇒ 2 + 5 = 7. See SPEC.md §3a "Settlement asset model". Applies only
 //     to paid models (resolved rates not both 0); oracle outage at reserve
 //     time silently disables this component for that cycle.
