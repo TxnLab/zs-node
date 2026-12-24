@@ -383,11 +383,11 @@ type freeQuotaProber interface {
 // at startup, after the escrow client is configured; safe to skip entirely
 // (the gate simply stays off).
 //
-// The probe exists because the ARC-56 descriptor compiled into this binary is
-// always the newest contract, so the method resolves locally no matter what is
-// deployed. Without it, a node upgraded ahead of the on-chain app — or pointed
-// at an older escrow_app_id — would fail every allowance read and, because the
-// gate fails closed, return 503 for every FREE reserve. That turns a correct
+// The probe exists because the ARC-56 descriptor compiled into this binary has
+// the method, so it resolves locally no matter what is deployed. Without it, a
+// node upgraded ahead of the on-chain app — or pointed at an older
+// escrow_app_id — would fail every allowance read and, because the gate fails
+// closed, return 503 for every FREE reserve. That turns a correct
 // older contract into a total free-model outage, and the operator-facing
 // symptom (free_quota_unavailable) points at algod rather than at the real
 // cause. Fail-open on "app doesn't have it" is right: an app that can't enforce

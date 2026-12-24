@@ -44,8 +44,8 @@ github.com/JohannesKaufmann/dom v0.3.1 h1:J16l9JAHWgkFPR3VIPbQ1gvS0cWab6laK1q7PF
 github.com/JohannesKaufmann/dom v0.3.1/go.mod h1:BZPkf8ZeYrBgABjwJn9iiKt8aiCtkxpHkevms+Yp2DE=
 github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2 h1:XFJZFWESIWlUEHHjzBuv8RvrtCWnSGlimEX17ysSDb8=
 github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2/go.mod h1:BHWO8lJzttJLqwuV8Rb1B3OG2OSzLbssZDI1FRg2eAA=
-github.com/TxnLab/zerosignal/go v0.28.1-0.20261222181040-64eff34aab18 h1:Gy7F+2awoKZkg81FsLi2STMl1Ptz+/D13wazQ6RjLV4=
-github.com/TxnLab/zerosignal/go v0.28.1-0.20261222181040-64eff34aab18/go.mod h1:xe1mLkoHsh9OXEcioB10PKR3N1ytwcu3agl0xUhWlts=
+github.com/TxnLab/zerosignal/go v0.29.2-0.20261224194241-801d73c06cc4 h1:1nY+TCnRHRQi+3QgxRZBgN0h/U8OEgRYuH22zFFMGU0=
+github.com/TxnLab/zerosignal/go v0.29.2-0.20261224194241-801d73c06cc4/go.mod h1:xe1mLkoHsh9OXEcioB10PKR3N1ytwcu3agl0xUhWlts=
 github.com/alessio/shellescape v1.4.1 h1:V7yhSDDn8LP4lc4jS8pFkt0zCnzVJlG5JXy9BVKJUX0=
 github.com/alessio/shellescape v1.4.1/go.mod h1:PZAiSCk0LJaZkiCSkPv8qIobYglO3FPpyFjDCtHLS30=
 github.com/algonode/go-algorand-hd-wallet v0.1.2 h1:KRJEOQMcOEgSTUDsA1o4JIIxpqzl49Zb4akZYwBWhQE=

@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -277,6 +278,38 @@ func TestSettleAck_FailedSubmitOfAHeldGroupSucceeds(t *testing.T) {
 	}
 }
 
+// The payer's 409 is the same for every revert, so the log is where an operator
+// finds out which one it was, or its program counter when it has no name.
+func TestSettleAck_LogsWhichRevert(t *testing.T) {
+	pc := approvalPCFor(t, escrow.AssertSettleAfterRefundDeadline)
+	for name, tc := range map[string]struct {
+		program []byte
+		reason  string
+	}{
+		"named":   {escrow.MustSpec().ApprovalProgram, `reason="` + escrow.AssertSettleAfterRefundDeadline + `"`},
+		"unnamed": {nil, `reason=""`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSettleAckFixture(t)
+			var logs bytes.Buffer
+			f.srv.log = slog.New(slog.NewTextHandler(&logs, nil))
+			f.algod.program = tc.program
+			f.algod.sendErr = revertAt(t, escrow.AssertSettleAfterRefundDeadline)
+			if w := f.post(t, settleAckTicket, f.group); w.Code != http.StatusConflict {
+				t.Fatalf("status = %d body=%s, want 409", w.Code, w.Body.String())
+			}
+			for _, want := range []string{tc.reason, fmt.Sprintf("revert_pc=%d", pc)} {
+				if !strings.Contains(logs.String(), want) {
+					t.Errorf("logs = %s, want %s", logs.String(), want)
+				}
+			}
+			if strings.Contains(logs.String(), "PAYERADDRESS") {
+				t.Errorf("log carries algod's account text: %s", logs.String())
+			}
+		})
+	}
+}
+
 // approvalPCFor finds a PC in the embedded approval program that maps to msg,
 // so a fake algod can answer with the revert the contract would give.
 func approvalPCFor(t *testing.T, msg string) uint64 {
@@ -286,7 +319,7 @@ func approvalPCFor(t *testing.T, msg string) uint64 {
 		t.Fatal(err)
 	}
 	for pc := range uint64(1 << 16) {
-		if m, ok := spec.ApprovalErrorMessage(pc); ok && m == msg {
+		if m, ok := spec.ApprovalErrorMessage(spec.ApprovalProgram, pc); ok && m == msg {
 			return pc
 		}
 	}

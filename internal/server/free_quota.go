@@ -46,8 +46,8 @@ import (
 // way: the surplus opens revert, exactly as they would have without the gate.
 //
 // The gate is only constructed when the DEPLOYED app actually implements the
-// quota (see Server.freeQuota's construction). The embedded ARC-56 is always
-// the newest contract, so a node running ahead of the on-chain app would
+// quota (see Server.freeQuota's construction). The embedded ARC-56 has the
+// quota's methods, so a node running ahead of the on-chain app would
 // otherwise resolve the method, fail every read, and fail closed on every free
 // reserve — taking free models offline against a contract that is behaving
 // correctly.

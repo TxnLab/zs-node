@@ -8,7 +8,7 @@ require (
 )
 
 require (
-	github.com/TxnLab/zerosignal/go v0.28.1-0.20261222181040-64eff34aab18 // indirect
+	github.com/TxnLab/zerosignal/go v0.29.2-0.20261224194241-801d73c06cc4 // indirect
 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 // indirect
 	github.com/beevik/etree v1.8.1 // indirect
 	github.com/blang/semver v3.5.1+incompatible // indirect

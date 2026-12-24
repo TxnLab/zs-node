@@ -68,6 +68,9 @@ type fakeAlgodClient struct {
 	// member findable by txid. sent records each payload.
 	sendErr error
 	sent    [][]byte
+	// program is the approval bytecode the app is read as running, which a
+	// contract revert is named by. Nil fails the read.
+	program []byte
 }
 
 func (f *fakeAlgodClient) SuggestedParams(_ context.Context) (types.SuggestedParams, error) {
@@ -107,7 +110,27 @@ func (f *fakeAlgodClient) PendingTransactions(_ context.Context, max uint64) (ui
 	}
 	return uint64(len(f.pending)), f.pending, nil
 }
-func (f *fakeAlgodClient) SDKClient() *sdkalgod.Client { return &sdkalgod.Client{} }
+func (f *fakeAlgodClient) SDKClient() *sdkalgod.Client {
+	c, err := sdkalgod.MakeClientWithTransport("http://fake.algod", "", nil, f)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}
+
+// RoundTrip answers SDKClient's requests: the read of the app, and nothing else.
+func (f *fakeAlgodClient) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	id, isApp := strings.CutPrefix(r.URL.Path, "/v2/applications/")
+	if !isApp || f.program == nil {
+		http.NotFound(w, r)
+		return w.Result(), nil
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = fmt.Fprintf(w, `{"id":%s,"params":{"creator":"","approval-program":%q,"clear-state-program":""}}`,
+		id, base64.StdEncoding.EncodeToString(f.program))
+	return w.Result(), nil
+}
 
 // newEscrowServer builds a node configured for full on-chain escrow admission.
 // Returns the server + operator id + escrow app address + the
@@ -164,7 +187,7 @@ func newEscrowServerWith(t *testing.T, escrowAppID uint64, adjust func(*Options)
 	// server.Options.Escrow field is still wired in case future paths
 	// call into it. AppAddr is returned to tests for fixture building.
 	appAddr := crypto.GetApplicationAddress(escrowAppID)
-	fakeAlgod := &fakeAlgodClient{}
+	fakeAlgod := &fakeAlgodClient{program: escrow.MustSpec().ApprovalProgram}
 	esc := &escrow.Client{
 		AppID:   escrowAppID,
 		AppAddr: appAddr,

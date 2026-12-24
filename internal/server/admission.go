@@ -481,9 +481,10 @@ func (s *Server) awaitMempoolAppCall(ctx context.Context, appTxID string) (types
 // the contract's TEAL before accepting the group into its pool, so a clean
 // submit admits. A contract revert is refused like a pool-rejected open,
 // naming only a category, because algod's text names the payer and its
-// balances. A limit of a grant's that another ticket reached first is usually
-// "contract": the ABI proto embeds is from before grants, so it names none of
-// their asserts, and can take one for an assert its older program had there.
+// balances. A limit of a grant's that another ticket reached first is
+// "contract" too, and so is any revert with no name: the app couldn't be read,
+// or runs a contract version this binary doesn't know. The payer then isn't
+// told that its prepaid pool is full, so the node's operator is.
 //
 // Any other 400 is checked against the pool once before it is believed: algod
 // also answers 400 to a group it already holds, which the algod client's
@@ -501,6 +502,9 @@ func (s *Server) submitOpenGroup(ctx context.Context, appTxID string, group []ty
 		switch revert.Message {
 		case escrow.AssertInsufficientMbrDeposit, escrow.AssertInsufficientMbrDepositFreeQuota, escrow.AssertPayerHasNoMbrDeposit:
 			category = "mbr_pool"
+		case "":
+			s.log.Warn("open group reverted for an unrecognized reason; check that algod is reachable and that this release supports the deployed escrow app",
+				slog.String("app_call_txid", appTxID), slog.Uint64("revert_pc", revert.PC))
 		}
 		return refuseOpen("open group rejected by algod", category)
 	}

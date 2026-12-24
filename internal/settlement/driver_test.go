@@ -1336,12 +1336,17 @@ func TestDriver_LapsePath_HappyPath(t *testing.T) {
 	}
 }
 
-// algodRejectingSubmit serves suggested-params and answers the submit with
-// algod's real logic-eval-error shape for the given PC.
-func algodRejectingSubmit(t *testing.T, pc uint64) protoalgod.Client {
+// algodRejectingSubmit serves suggested-params and app 1234 running program,
+// and answers the submit with algod's real logic-eval-error shape for the
+// given PC.
+func algodRejectingSubmit(t *testing.T, program []byte, pc uint64) protoalgod.Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v2/applications/1234"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"id":1234,"params":{"creator":"","approval-program":%q,"clear-state-program":""}}`,
+				base64.StdEncoding.EncodeToString(program))
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v2/transactions/params"):
 			w.Header().Set("Content-Type", "application/json")
 			gh := base64.StdEncoding.EncodeToString(make([]byte, 32))
@@ -1381,7 +1386,7 @@ func TestDriver_LapsePath_RealClientRevertReachesTheSwitch(t *testing.T) {
 	}
 	var pc uint64
 	for probe := uint64(0); probe < 200_000 && pc == 0; probe++ {
-		if msg, ok := spec.ApprovalErrorMessage(probe); ok && msg == escrow.AssertTooEarlyToLapseSettle {
+		if msg, ok := spec.ApprovalErrorMessage(spec.ApprovalProgram, probe); ok && msg == escrow.AssertTooEarlyToLapseSettle {
 			pc = probe
 		}
 	}
@@ -1396,7 +1401,7 @@ func TestDriver_LapsePath_RealClientRevertReachesTheSwitch(t *testing.T) {
 	signer := crypto.GenerateAccount()
 	treasury := crypto.GenerateAccount()
 
-	client, err := escrow.NewClient(1234, algodRejectingSubmit(t, pc))
+	client, err := escrow.NewClient(1234, algodRejectingSubmit(t, spec.ApprovalProgram, pc))
 	if err != nil {
 		t.Fatalf("escrow.NewClient: %v", err)
 	}
@@ -1468,7 +1473,7 @@ var lapseRevertMessages = map[error]string{
 
 // lapseRevert builds the error ComposeSettleLapsed actually returns: the
 // *escrow.ApprovalError the client produces after resolving algod's
-// "assert failed pc=NNN" through the ARC-56 source map. It must stay the real
+// "assert failed pc=NNN" in the app's own program. It must stay the real
 // type, not a hand-wrapped stand-in that merely satisfies errors.Is — the
 // driver also reads Message, and a stand-in leaves every Message-dependent
 // branch exercised by nothing.
@@ -1998,10 +2003,10 @@ func logLineContaining(t *testing.T, logs, want string) string {
 	return found
 }
 
-// A revert whose PC the embedded ARC-56 can't resolve is the state the four
-// routed cases all miss at once — the deployed app being older than this
-// binary. It must stay a retry (we can't prove it's permanent) but say what it
-// is, because the fix is an upgrade and not more waiting.
+// A revert no known program names is the state the four routed cases all miss
+// at once: the app runs a contract version this binary doesn't know, or it
+// couldn't be read. It must stay a retry (we can't prove it's permanent) but
+// say what it is, because the usual fix is an upgrade and not more waiting.
 //
 // The PC and ticket id here differ from the ones the final-attempt twin below
 // uses, deliberately: both tests assert the alarm carries them, and with a
@@ -2058,11 +2063,12 @@ func TestDriver_LapsePath_UnclassifiableRevertRetriesAndNamesItself(t *testing.T
 	if !strings.Contains(alarm, "level=WARN") {
 		t.Errorf("alarm = %q, want level=WARN", alarm)
 	}
-	// The remedy clause, not just the symptom. "Unrecognized reason" alone is
-	// an unactionable warning on a retry that will spin until the budget burns;
-	// naming the app/binary mismatch is the entire diagnostic payload.
-	if !strings.Contains(alarm, "deployed escrow app matches this binary") {
-		t.Errorf("alarm = %q, want the clause naming the remedy", alarm)
+	// The remedies, not just the symptom. "Unrecognized reason" alone is an
+	// unactionable warning on a retry that will spin until the budget burns.
+	for _, remedy := range []string{"algod is reachable", "this release supports the deployed escrow app"} {
+		if !strings.Contains(alarm, remedy) {
+			t.Errorf("alarm = %q, want it to name the remedy %q", alarm, remedy)
+		}
 	}
 	if !strings.Contains(alarm, "revert_pc=4711") {
 		t.Errorf("alarm = %q, want the PC an operator needs to diagnose the version skew", alarm)
@@ -2123,6 +2129,80 @@ func TestDriver_LapsePath_UnclassifiableRevertStillNamedOnTheFinalAttempt(t *tes
 	}
 	if !strings.Contains(alarm, "ticket_id=tik-final") {
 		t.Errorf("alarm = %q, want the ticket_id correlation key", alarm)
+	}
+}
+
+// A revert with no name of its own takes the route its ticket's box gives it.
+// Each entry is on its last attempt, so one the box doesn't route ends `failed`.
+func TestDriver_LapsePath_AnUnnamedRevertIsRoutedByTheBox(t *testing.T) {
+	const ticketID = "AAAAAAAAAAAAAAAAAAAAAA=="
+	now := time.Unix(1_700_000_000, 0)
+	pending := func(deadline time.Time) *escrow.TicketRecord {
+		return &escrow.TicketRecord{
+			Status:    escrow.StatusPendingSettle,
+			PendingBy: escrow.PendingByOperator,
+			ExpiresAt: uint64(deadline.Unix()),
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		reader   *fakeStateReader
+		want     Status
+		tooEarly int
+		// lastErr is what the row's last_error must name.
+		lastErr string
+		frozen  bool
+	}{
+		{name: "gone: the payer's ack settled it", reader: &fakeStateReader{}, want: StatusSettled},
+		{
+			name: "frozen", reader: &fakeStateReader{rec: &escrow.TicketRecord{Status: escrow.StatusFrozen}},
+			want: StatusFailed, lastErr: escrow.AssertTicketNotPendingSettle, frozen: true,
+		},
+		{
+			name: "pending, its deadline ahead", reader: &fakeStateReader{rec: pending(now.Add(time.Hour))},
+			want: StatusPendingLapse, tooEarly: 1, lastErr: escrow.AssertTooEarlyToLapseSettle,
+		},
+		{name: "pending, its deadline past", reader: &fakeStateReader{rec: pending(now.Add(-time.Hour))}, want: StatusFailed, lastErr: "pc=4711"},
+		{name: "open", reader: &fakeStateReader{rec: &escrow.TicketRecord{Status: escrow.StatusOpen, ExpiresAt: uint64(now.Add(time.Hour).Unix())}}, want: StatusFailed, lastErr: "pc=4711"},
+		{name: "unreadable", reader: &fakeStateReader{err: errors.New("algod unavailable")}, want: StatusFailed, lastErr: "pc=4711"},
+		{name: "no reader wired", want: StatusFailed, lastErr: "pc=4711"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewMemoryStore()
+			store.entries[ticketID] = &Entry{
+				TicketID: ticketID, Status: StatusLapseSettling, LapseAttempts: 5, LapseDeadline: now.Add(-time.Minute),
+			}
+			var logs bytes.Buffer
+			drv := &Driver{cfg: DriverConfig{
+				Log:              slog.New(slog.NewTextHandler(&logs, nil)),
+				Store:            store,
+				Now:              func() time.Time { return now },
+				MaxLapseAttempts: 5,
+			}}
+			if tc.reader != nil {
+				drv.cfg.StateReader = tc.reader
+			}
+			drv.handleLapseError(t.Context(), *store.entries[ticketID], &escrow.ApprovalError{
+				Method: "settleLapsed", PC: 4711, Err: errors.New("logic eval error: assert failed pc=4711"),
+			})
+
+			got, err := store.Get(t.Context(), ticketID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != tc.want || got.LapseTooEarlyAttempts != tc.tooEarly {
+				t.Errorf("status %q after %d too-early retries, want %q after %d", got.Status, got.LapseTooEarlyAttempts, tc.want, tc.tooEarly)
+			}
+			if !strings.Contains(fmt.Sprint(got.LastError), tc.lastErr) {
+				t.Errorf("last error %v, want it to name %q", got.LastError, tc.lastErr)
+			}
+			if strings.Contains(logs.String(), "ticket FROZEN") != tc.frozen {
+				t.Errorf("logs = %s, want the FROZEN alert: %v", logs.String(), tc.frozen)
+			}
+			if !strings.Contains(logs.String(), "unrecognized reason") {
+				t.Errorf("logs = %s, want the unnamed revert reported whatever its route", logs.String())
+			}
+		})
 	}
 }
 
@@ -2250,7 +2330,7 @@ func TestDriver_LapsePath_SwitchIsAWhitelistNotAPrefix(t *testing.T) {
 	}
 }
 
-// A revert the ARC-56 DID resolve but the switch above doesn't handle must not
+// A revert that has a name but no case in the switch above must not
 // be reported as version skew — that sends an operator hunting a contract/binary
 // mismatch that isn't there. Reachable today: settleLapsed calls
 // finalizeSettlement, whose 'amountCharged + fee exceeds maxPrice' assert is a
@@ -2280,7 +2360,7 @@ func TestDriver_LapsePath_ResolvedButUnhandledRevertIsNotVersionSkew(t *testing.
 	})
 
 	if strings.Contains(logs.String(), "unrecognized reason") {
-		t.Errorf("log = %q, want no version-skew warning for a revert the ARC-56 named", logs.String())
+		t.Errorf("log = %q, want no version-skew warning for a revert with a name", logs.String())
 	}
 	got, err := store.Get(context.Background(), "ticket")
 	if err != nil {

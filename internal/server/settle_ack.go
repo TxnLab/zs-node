@@ -118,7 +118,8 @@ func (s *Server) settleAckEntry(w http.ResponseWriter, r *http.Request, ticketID
 
 // submitSettleAck submits the group and, on failure, answers for it and
 // returns false. algod's error text names the payer, so the log carries only
-// the contract's assert text or a pool-error category.
+// the contract's assert text, empty for a revert that couldn't be named, with
+// its program counter, or a pool-error category.
 //
 // A failure that is not a contract revert is checked against the pool once:
 // the algod client's retry transport re-sends a submit whose first answer was
@@ -131,7 +132,7 @@ func (s *Server) submitSettleAck(ctx context.Context, w http.ResponseWriter, tic
 	}
 	if revert, ok := errors.AsType[*escrow.ApprovalError](err); ok {
 		s.log.Warn("settle ack: contract rejected the group",
-			slog.String("ticket_id", ticketID), slog.String("reason", revert.Message))
+			slog.String("ticket_id", ticketID), slog.String("reason", revert.Message), slog.Uint64("revert_pc", revert.PC))
 		writeOpenAIError(w, http.StatusConflict, "invalid_request_error", "settle_ack_rejected", "the settle group was not accepted")
 		return false
 	}
