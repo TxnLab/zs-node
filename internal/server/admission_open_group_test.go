@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -160,6 +161,8 @@ func TestAdmission_OpenGroup_SubmitOutcomes(t *testing.T) {
 		sendErr error
 		// inPool pre-registers the app call, as algod holding it already would.
 		inPool bool
+		// appUnreadable fails the read of the app, which names a revert.
+		appUnreadable bool
 		// poolError is what the pool reports holding the app call with.
 		poolError string
 		wantCode  int
@@ -214,6 +217,15 @@ func TestAdmission_OpenGroup_SubmitOutcomes(t *testing.T) {
 			wantReason: "contract",
 		},
 		{
+			// The same PC can be another assert in the program the app runs.
+			name:          "a pool revert of an app that can't be read is refused as contract",
+			sendErr:       revertAt(t, escrow.AssertInsufficientMbrDeposit),
+			appUnreadable: true,
+			wantCode:      http.StatusPaymentRequired,
+			wantBody:      "open group rejected by algod (contract)",
+			wantReason:    "contract",
+		},
+		{
 			name:     "a 400 for a group algod already holds admits",
 			sendErr:  common.BadRequest{HTTPError: common.HTTPError{StatusCode: 400, Message: "transaction already in pool"}},
 			inPool:   true,
@@ -235,7 +247,12 @@ func TestAdmission_OpenGroup_SubmitOutcomes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHandedOverOpen(t)
+			var logs bytes.Buffer
+			h.srv.log = slog.New(slog.NewTextHandler(&logs, nil))
 			h.algod.sendErr = tc.sendErr
+			if tc.appUnreadable {
+				h.algod.program = nil
+			}
 			if tc.inPool {
 				h.algod.byTxID = map[string]types.SignedTxn{h.appTxID: h.group[1]}
 			}
@@ -267,9 +284,19 @@ func TestAdmission_OpenGroup_SubmitOutcomes(t *testing.T) {
 					t.Errorf("reason = %v, want %q; body=%s", body.Error.Reason, tc.wantReason, w.Body.String())
 				}
 			}
-			// algod's text names the payer; the plaintext 402 a relay reads must not.
-			if strings.Contains(w.Body.String(), "PAYERADDRESS") || strings.Contains(w.Body.String(), h.payerAddr.String()) {
-				t.Errorf("refusal leaks algod's account text: %s", w.Body.String())
+			// The payer isn't told which revert it was, so the operator must be.
+			if strings.Contains(logs.String(), "unrecognized reason") != tc.appUnreadable {
+				t.Errorf("logs = %s, want an unnamed revert reported: %v", logs.String(), tc.appUnreadable)
+			}
+			if pc := fmt.Sprintf("revert_pc=%d", approvalPCFor(t, escrow.AssertInsufficientMbrDeposit)); tc.appUnreadable && !strings.Contains(logs.String(), pc) {
+				t.Errorf("logs = %s, want %s", logs.String(), pc)
+			}
+			// algod's text names the payer; the plaintext 402 a relay reads must
+			// not, and nor must the log.
+			for where, text := range map[string]string{"refusal": w.Body.String(), "log": logs.String()} {
+				if strings.Contains(text, "PAYERADDRESS") || strings.Contains(text, h.payerAddr.String()) {
+					t.Errorf("%s leaks algod's account text: %s", where, text)
+				}
 			}
 		})
 	}

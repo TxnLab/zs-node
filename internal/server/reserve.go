@@ -193,6 +193,20 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A grant pays in the payer's place, and payer_addr is then an agent's key
+	// on it (SPEC.md § 3a "Spending grants").
+	from, err := s.parseGrant(req.GrantID)
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid_grant_id",
+			"grant_id is not a grant's name on this node's chain")
+		return
+	}
+	if !from.none() && s.grants == nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "grants_unsupported",
+			"this node's escrow has no spending grants; another operator's may")
+		return
+	}
+
 	// Reserve-request payer signature (SPEC.md §3a "Reserve-request
 	// signature"). Authenticating payer_addr is what lets the per-account
 	// limiter below — and the funds gate / abuse tracking that follow — key on
@@ -218,9 +232,11 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			sigVerified = true
-		// Every Solana payer signs its reserves, so that rail has no
-		// transition window to allow for.
-		case s.cfg.Zs.RequirePayerSig || s.solana != nil:
+		// Every Solana payer signs its reserves, and so does every payer that
+		// can name a grant, so neither has a transition window to allow for.
+		// Grants and their keys are public: unsigned, anyone could use up an
+		// agent's limits here.
+		case s.cfg.Zs.RequirePayerSig || s.solana != nil || !from.none():
 			writeOpenAIError(w, http.StatusUnauthorized, "invalid_request_error", "invalid_payer_sig",
 				fmt.Sprintf("payer_sig is required (node_time=%d)", time.Now().Unix()))
 			return
@@ -683,6 +699,12 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// An agent has no money of its own to check, so its grant is checked in
+	// place of the two gates below. That a grant's owner listed its key is
+	// what makes it no free identity, as the opt-in does a payer.
+	if !from.none() && s.refuseGrant(w, r, &req, from, maxPrice, free, strike) {
+		return
+	}
 	// Funds binding: gate the ticket slot on the payer holding a prepaid-pool
 	// opt-in (SPEC.md §3a). This is the scarce on-chain resource that
 	// turns the authenticated payer_addr into sybil resistance — a signature
@@ -693,7 +715,7 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 	// budget exhaustion rather than amplifying a key-rotating flood into an
 	// algod storm. Sybil-robust only once require_payer_sig is also on — an
 	// unauthenticated payer_addr is spoofable, so the gate would key on a claim.
-	if s.escrow != nil && s.cfg.Zs.RequirePayerOptIn && s.fundsGate != nil {
+	if s.escrow != nil && s.cfg.Zs.RequirePayerOptIn && s.fundsGate != nil && from.none() {
 		optedIn, err := s.fundsGate.OptedIn(r.Context(), req.PayerAddr)
 		switch {
 		case errors.Is(err, ErrColdMissBudget):
@@ -731,8 +753,10 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 	}
 	// A Solana payer's USDC account must be able to take the ending's
 	// refund (tokenAccountChecker). Not behind require_payer_opt_in: what it
-	// guards is the node's rent, not sybil resistance.
-	if s.solana != nil {
+	// guards is the node's rent, not sybil resistance. A grant takes its own
+	// refunds, and one whose account can't reads as holding no USDC, which
+	// refuses the reserve above.
+	if s.solana != nil && from.none() {
 		usable, err := s.solana.accounts.OptedIn(r.Context(), req.PayerAddr)
 		switch {
 		case err != nil:
@@ -906,6 +930,7 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 		SigVerified: sigVerified,
 		// The node's own id: a zero or foreign one was refused above.
 		Deployment: req.Deployment,
+		Grant:      from,
 		Free:       free,
 		FreeCredit: credit,
 	})
@@ -1078,6 +1103,7 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 			OperatorID:             s.cfg.Zs.OperatorID,
 			NodeID:                 s.cfg.Zs.NodeID,
 			PayerAddr:              req.PayerAddr,
+			GrantID:                from.id,
 			MaxPrice:               maxPrice,
 			ExpiresAt:              uint64(expiresAt.Unix()),
 			SettlementGraceSeconds: 0,
@@ -1102,7 +1128,7 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 		// payerKey parsed it above.
 		payer := solana.PublicKey(payerPub)
 		var offer solanaOffer
-		presignedOpenTxn, offer, err = s.solana.offer(r.Context(), blockhash, s.cfg.Zs.OperatorID, s.cfg.Zs.NodeID, tidRaw, payer, maxPrice, expiresAt.Unix())
+		presignedOpenTxn, offer, err = s.solana.offer(r.Context(), blockhash, s.cfg.Zs.OperatorID, s.cfg.Zs.NodeID, tidRaw, payer, from.account, maxPrice, expiresAt.Unix())
 		if err == nil {
 			err = s.tickets.SetOpenOffer(ticketID, offer)
 		}
@@ -1155,6 +1181,9 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 	// erring toward refusing early, never toward over-issuing.
 	if s.escrow != nil && maxPrice == 0 && s.freeQuota != nil {
 		s.freeQuota.Consumed(req.PayerAddr)
+	}
+	if !from.none() && !free {
+		s.grants.Opened(from, req.PayerAddr, maxPrice)
 	}
 
 	w.Header().Set("Content-Type", wire.SealedReserveResponseContentType)

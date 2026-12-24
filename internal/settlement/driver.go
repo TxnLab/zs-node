@@ -448,6 +448,7 @@ func (d *Driver) submitAndRecord(ctx context.Context, entry Entry) {
 		AuxOutputCount:     r.AuxOutputCount,
 		AsOperator:         true, // node's settlement driver is always the operator side
 		PayerAddr:          entry.PayerAddr,
+		GrantID:            entry.GrantID,
 		OperatorOwnerAddr:  d.cfg.OperatorOwnerAddr,
 		OperatorID:         d.cfg.OperatorID,
 		NodeID:             d.cfg.NodeID,
@@ -860,6 +861,7 @@ func (d *Driver) submitLapseAndRecord(ctx context.Context, entry Entry) {
 		NodeID:            d.cfg.NodeID,
 		OperatorOwnerAddr: d.cfg.OperatorOwnerAddr,
 		PayerAddr:         entry.PayerAddr,
+		GrantID:           entry.GrantID,
 	}, d.cfg.Signer, d.cfg.SignerAddr)
 	if err != nil {
 		d.handleLapseError(ctx, entry, err)
@@ -916,13 +918,29 @@ const LapseBenignRetryErrorEvery = 10
 //
 // The four contract cases are matched with errors.Is, exactly as the settle
 // twin's isTerminalSettleError does — never on the error text. The escrow
-// client resolves algod's "assert failed pc=NNN" through the ARC-56 source map
+// client resolves algod's "assert failed pc=NNN" in the program the app runs
 // into these sentinels, and each one lands in a different terminal state here,
 // so a match that silently stops firing turns a permanent revert into a
 // transient retry, burns the lapse budget, and writes a terminal `failed` row
 // for a ticket that settled correctly.
 func (d *Driver) handleLapseError(ctx context.Context, entry Entry, err error) {
 	now := d.cfg.Now()
+
+	// A revert we could not name is still a revert, so say so distinctly: either
+	// the app runs a contract version this binary doesn't know, which upgrading
+	// the node or the app resolves and waiting doesn't, or algod failed to return
+	// the app. It is said before any routing, the give-up branch included: the
+	// terminal `failed` row is the one an operator investigates, so that is the
+	// attempt that can least afford to lose the diagnosis.
+	if revert, ok := errors.AsType[*escrow.ApprovalError](err); ok && revert.Message == "" {
+		d.cfg.Log.Warn("settlement: lapse reverted for an unrecognized reason; check that algod is reachable and that this release supports the deployed escrow app",
+			slog.String("ticket_id", entry.TicketID),
+			slog.Uint64("revert_pc", revert.PC),
+			slog.Any("err", err))
+		if cause := d.lapseRevertFromBox(ctx, entry, now); cause != nil {
+			err = fmt.Errorf("%w: %w", cause, err)
+		}
+	}
 
 	switch {
 	// Clean ack path: the payer's settle was the second co-signer and
@@ -958,23 +976,36 @@ func (d *Driver) handleLapseError(ctx context.Context, entry Entry, err error) {
 		return
 	}
 
-	// A revert we could not name is still a revert, and retrying it is a guess —
-	// but the only safe one, since we can't prove it's permanent. Say so
-	// distinctly: the usual cause is the deployed contract being older than this
-	// binary's embedded ARC-56, which shifts every PC and makes all four cases
-	// above miss at once. It resolves by upgrading the app or the node, not by
-	// waiting, and the retry budget below is what stops it spinning forever.
-	// It must stay AHEAD of the give-up branch below, which returns: the
-	// terminal `failed` row is the one an operator investigates, so that is
-	// the attempt that can least afford to lose the diagnosis.
-	if revert, ok := errors.AsType[*escrow.ApprovalError](err); ok && revert.Message == "" {
-		d.cfg.Log.Warn("settlement: lapse reverted for an unrecognized reason; check that the deployed escrow app matches this binary",
-			slog.String("ticket_id", entry.TicketID),
-			slog.Uint64("revert_pc", revert.PC),
-			slog.Any("err", err))
-	}
-
+	// Retrying anything else is a guess, but the only safe one, since we can't
+	// prove it's permanent. The budget stops it spinning forever.
 	d.retryLapseOrGiveUp(ctx, entry, err, now)
+}
+
+// lapseRevertFromBox is the revert settleLapsed meets on the ticket as its box
+// stands, or nil when the box names none or can't be read. It is asked only
+// about a revert that has no name of its own. The name rests on a read of the
+// app, and without this a few failed reads would spend the lapse budget and
+// end a ticket that settled, or one that froze, as an unexplained `failed` row.
+func (d *Driver) lapseRevertFromBox(ctx context.Context, entry Entry, now time.Time) error {
+	if d.cfg.StateReader == nil {
+		return nil
+	}
+	ticketIDRaw, err := decodeTicketID(entry.TicketID)
+	if err != nil {
+		return nil
+	}
+	rec, err := d.cfg.StateReader.ReadTicketBox(ctx, ticketIDRaw)
+	switch {
+	case err != nil:
+		return nil
+	case rec == nil:
+		return escrow.ErrTicketNotFound
+	case rec.Status == escrow.StatusFrozen:
+		return escrow.ErrTicketNotPendingSettle
+	case rec.Status == escrow.StatusPendingSettle && escrow.Classify(rec, now) == escrow.VerdictWait:
+		return escrow.ErrTooEarlyToLapseSettle
+	}
+	return nil
 }
 
 // retryLapseOrGiveUp is the budgeted lapse retry. LapseAttempts is the budget
@@ -1213,11 +1244,16 @@ func lapseDeadlineFor(expiresAt time.Time, lapse time.Duration, now time.Time) t
 // A refund the contract forfeited to the treasury (the payer can't hold USDC)
 // has no payer axfer either, so it also reads as an authoritative 0, which is
 // what the payer received.
-func (d *Driver) payerRefundFromInners(ctx context.Context, ticketID, txid, payerAddr string) (uint64, bool) {
-	if txid == "" || payerAddr == "" {
+//
+// A grant's refund stays in the contract, credited back to the grant, so it is
+// what the payout and the fee, the only transfers then, left of max_price. A
+// transaction with neither may be a settle that charged nothing or no
+// finalizer at all, and payerRefundFor is exact for the first.
+func (d *Driver) payerRefundFromInners(ctx context.Context, entry Entry, txid string) (uint64, bool) {
+	if txid == "" || entry.PayerAddr == "" {
 		return 0, false
 	}
-	payer, err := types.DecodeAddress(payerAddr)
+	payer, err := types.DecodeAddress(entry.PayerAddr)
 	if err != nil {
 		return 0, false
 	}
@@ -1225,7 +1261,16 @@ func (d *Driver) payerRefundFromInners(ctx context.Context, ticketID, txid, paye
 	if err != nil || info.ConfirmedRound == 0 {
 		return 0, false
 	}
-	d.warnForfeitedPayout(ticketID, txid, info.InnerTxns)
+	d.warnForfeitedPayout(entry.TicketID, txid, info.InnerTxns)
+	if entry.GrantID != 0 {
+		var paid uint64
+		for _, inner := range info.InnerTxns {
+			if txn := inner.Transaction.Txn; txn.Type == types.AssetTransferTx {
+				paid += txn.AssetAmount
+			}
+		}
+		return entry.MaxPrice - min(paid, entry.MaxPrice), paid > 0
+	}
 	for _, inner := range info.InnerTxns {
 		txn := inner.Transaction.Txn
 		if txn.Type == types.AssetTransferTx && txn.AssetReceiver == payer {
@@ -1274,12 +1319,12 @@ func (d *Driver) warnForfeitedPayout(ticketID, txid string, inners []models.Pend
 // the driver runs, so submitAndRecord never captured a snapshot to fall on).
 func (d *Driver) settledPayerRefund(ctx context.Context, entry Entry, freshTxIDs ...string) uint64 {
 	for _, txid := range freshTxIDs {
-		if v, ok := d.payerRefundFromInners(ctx, entry.TicketID, txid, entry.PayerAddr); ok {
+		if v, ok := d.payerRefundFromInners(ctx, entry, txid); ok {
 			return v
 		}
 	}
 	for _, txid := range []string{entry.AckTxID, entry.SettleTxID, entry.LapseTxID} {
-		if v, ok := d.payerRefundFromInners(ctx, entry.TicketID, txid, entry.PayerAddr); ok {
+		if v, ok := d.payerRefundFromInners(ctx, entry, txid); ok {
 			return v
 		}
 	}
@@ -1337,7 +1382,7 @@ func payerRefundFor(entry Entry) uint64 {
 //
 // errors.Is rather than substring-matching: the escrow client
 // translates algod's "logic eval error pc=NNN" surface into typed
-// sentinels via the ARC-56 source map (proto/escrow/errors.go).
+// sentinels, by the program the app runs (proto/go/escrow/errors.go).
 // The lapse-side reverts have their own sentinels and their own
 // switch in handleLapseError; none of them is terminal for settle().
 func isTerminalSettleError(err error) bool {

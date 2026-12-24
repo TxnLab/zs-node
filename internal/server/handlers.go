@@ -3289,6 +3289,7 @@ func (s *Server) emitStreamSettleGroup(ctx context.Context, sse *sseWriter, rc *
 		AuxOutputUsageType: uint64(r.AuxOutputUsageType),
 		AuxOutputCount:     r.AuxOutputCount,
 		PayerAddr:          rc.payerAddr,
+		GrantID:            rc.admitted.Grant.id,
 		OperatorOwnerAddr:  s.cfg.Zs.OwnerAddr,
 		OperatorID:         s.cfg.Zs.OperatorID,
 		NodeID:             s.cfg.Zs.NodeID,

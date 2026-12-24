@@ -430,12 +430,7 @@ func runSettlementRefundInactive(args []string) int {
 		return 1
 	}
 
-	res, err := esc.ComposeRefundInactive(ctx, escrow.RefundInactiveArgs{
-		TicketIDRaw: idRaw,
-		OperatorID:  box.OperatorID,
-		NodeID:      box.NodeID,
-		PayerAddr:   box.PayerAddr,
-	}, signer, cfg.Zs.SigningAddr)
+	res, err := esc.ComposeRefundInactive(ctx, refundInactiveArgs(idRaw, box), signer, cfg.Zs.SigningAddr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "\nrefundInactive %s: %v\n", idNorm, err)
 		return 1
@@ -445,9 +440,39 @@ func runSettlementRefundInactive(args []string) int {
 		fmt.Fprintf(os.Stderr, "submitted but not confirmed: %v\n(check txid %s on an explorer; the ticket box was deleted iff it confirmed)\n", err, res.TxID)
 		return 1
 	}
-	fmt.Printf("confirmed. Payer %s refunded %d microUSDC + the box MBR; ticket box deleted; operator %d's refunded-inactive fail counter ticked.\n",
-		box.PayerAddr, box.MaxPrice, box.OperatorID)
+	fmt.Printf("confirmed. %d microUSDC + the box MBR refunded to %s; ticket box deleted; operator %d's refunded-inactive fail counter ticked.\n",
+		box.MaxPrice, refundee(box), box.OperatorID)
 	return 0
+}
+
+func refundInactiveArgs(idRaw []byte, box *escrow.TicketRecord) escrow.RefundInactiveArgs {
+	return escrow.RefundInactiveArgs{
+		TicketIDRaw: idRaw,
+		OperatorID:  box.OperatorID,
+		NodeID:      box.NodeID,
+		PayerAddr:   box.PayerAddr,
+		GrantID:     box.GrantID,
+	}
+}
+
+func settleLapsedArgs(idRaw []byte, box *escrow.TicketRecord) escrow.SettleLapsedArgs {
+	return escrow.SettleLapsedArgs{
+		TicketIDRaw:       idRaw,
+		OperatorID:        box.OperatorID,
+		NodeID:            box.NodeID,
+		OperatorOwnerAddr: box.OperatorOwnerAddr,
+		PayerAddr:         box.PayerAddr,
+		GrantID:           box.GrantID,
+	}
+}
+
+// refundee names who a ticket's refund goes to: the payer, or the spending
+// grant whose agent the payer is.
+func refundee(box *escrow.TicketRecord) string {
+	if box.GrantID != 0 {
+		return fmt.Sprintf("spending grant %d", box.GrantID)
+	}
+	return "the payer (" + box.PayerAddr + ")"
 }
 
 // cleanupAction is how `settlement sweep` decides to clear a single
@@ -642,21 +667,10 @@ func runSettlementSweep(args []string) int {
 		switch it.action {
 		case cleanupSettleLapsed:
 			method = "settleLapsed"
-			res, err = esc.ComposeSettleLapsed(ctx, escrow.SettleLapsedArgs{
-				TicketIDRaw:       it.idRaw,
-				OperatorID:        it.box.OperatorID,
-				NodeID:            it.box.NodeID,
-				OperatorOwnerAddr: it.box.OperatorOwnerAddr,
-				PayerAddr:         it.box.PayerAddr,
-			}, signer, cfg.Zs.SigningAddr)
+			res, err = esc.ComposeSettleLapsed(ctx, settleLapsedArgs(it.idRaw, it.box), signer, cfg.Zs.SigningAddr)
 		case cleanupRefundInactive:
 			method = "refundInactive"
-			res, err = esc.ComposeRefundInactive(ctx, escrow.RefundInactiveArgs{
-				TicketIDRaw: it.idRaw,
-				OperatorID:  it.box.OperatorID,
-				NodeID:      it.box.NodeID,
-				PayerAddr:   it.box.PayerAddr,
-			}, signer, cfg.Zs.SigningAddr)
+			res, err = esc.ComposeRefundInactive(ctx, refundInactiveArgs(it.idRaw, it.box), signer, cfg.Zs.SigningAddr)
 		}
 		if err != nil {
 			// A revert here usually means someone else cleared the ticket
@@ -725,8 +739,7 @@ func printRefundInactiveSummary(w io.Writer, escrowAppID uint64, ticketIDB64 str
 	fmt.Fprintf(w, "  status           %s\n", ticketStatusName(box.Status))
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "refundInactive(ticket_id) will:")
-	fmt.Fprintf(w, "  - refund %d microUSDC to the payer (%s)\n", box.MaxPrice, box.PayerAddr)
-	fmt.Fprintln(w, "  - return the box MBR (ALGO) to the payer")
+	fmt.Fprintf(w, "  - refund %d microUSDC and the box MBR (ALGO) to %s\n", box.MaxPrice, refundee(box))
 	fmt.Fprintln(w, "  - delete the ticket box")
 	fmt.Fprintf(w, "  - tick operator %d's refunded-inactive fail counter (the operator was not paid)\n", box.OperatorID)
 }
@@ -907,6 +920,7 @@ func buildImportEntry(box *escrow.TicketRecord, ticketIDB64 string, deployment t
 		Receipt:   receipt,
 		MaxPrice:  box.MaxPrice,
 		PayerAddr: box.PayerAddr, // receives the inner refund on settle()
+		GrantID:   box.GrantID,
 		ServedAt:  now,
 		ExpiresAt: time.Unix(int64(box.ExpiresAt), 0).UTC(), // drives the driver's lapse deadline
 		NotBefore: now,                                      // the proxy's atomic-settle race window is moot for a missed ticket
@@ -992,6 +1006,9 @@ func printEntryDetail(w io.Writer, e settlement.Entry) {
 		fmt.Fprintln(w, "receipt          (nil)")
 	}
 	fmt.Fprintf(w, "payer_addr       %s\n", orDash(e.PayerAddr))
+	if e.GrantID != 0 {
+		fmt.Fprintf(w, "grant_id         %d\n", e.GrantID)
+	}
 	fmt.Fprintf(w, "payer_refund     %d microUSDC\n", e.PayerRefund)
 	fmt.Fprintf(w, "operator_addr    %s\n", orDash(e.OperatorAddr))
 	fmt.Fprintf(w, "settle_tx_id     %s\n", orDash(e.SettleTxID))
@@ -1014,6 +1031,9 @@ func printEntryDetail(w io.Writer, e settlement.Entry) {
 func printImportSummary(w io.Writer, escrowAppID uint64, box *escrow.TicketRecord, e settlement.Entry, amtSrc string) {
 	fmt.Fprintf(w, "on-chain ticket box (escrow app %d):\n", escrowAppID)
 	fmt.Fprintf(w, "  payer            %s\n", box.PayerAddr)
+	if box.GrantID != 0 {
+		fmt.Fprintf(w, "  grant_id         %d\n", box.GrantID)
+	}
 	fmt.Fprintf(w, "  operator_id      %d\n", box.OperatorID)
 	fmt.Fprintf(w, "  operator_owner   %s\n", box.OperatorOwnerAddr)
 	fmt.Fprintf(w, "  operator_signing %s\n", box.NodeSigningAddr)
@@ -1036,6 +1056,9 @@ func printImportSummary(w io.Writer, escrowAppID uint64, box *escrow.TicketRecor
 		fmt.Fprintf(w, "  deployment       %s\n", e.Receipt.Deployment)
 	}
 	fmt.Fprintf(w, "  payer_addr       %s\n", e.PayerAddr)
+	if e.GrantID != 0 {
+		fmt.Fprintf(w, "  grant_id         %d\n", e.GrantID)
+	}
 	fmt.Fprintf(w, "  served_at        %s\n", fmtTime(e.ServedAt))
 	fmt.Fprintf(w, "  expires_at       %s\n", fmtTime(e.ExpiresAt))
 	fmt.Fprintf(w, "  not_before       %s  (claimable immediately)\n", fmtTime(e.NotBefore))

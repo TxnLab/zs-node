@@ -162,24 +162,32 @@ type solanaOffer struct {
 }
 
 // The open offer's instructions, by position, as the cluster names the one
-// that failed.
+// that failed. An open from a grant has no transfer before it.
 const (
-	openTransferIndex = 2
-	openIndex         = 3
+	openTransferIndex  = 2
+	openIndex          = 3
+	openFromGrantIndex = 2
 )
 
 // offer composes and signs the open offer for one ticket: the payer's
-// TransferChecked of maxPrice into the node's vault and the node's open,
-// with the node's signing key as fee payer and the payer's slot empty. It is
+// TransferChecked of maxPrice into the node's vault and the node's open, or
+// with a grant the one open_from_grant that moves its USDC itself. The node's
+// signing key is the fee payer, and the payer's slot is empty. It is
 // the transaction zsescrow.VerifyOpenOffer checks before the payer signs.
 // It returns the offer's wire form and what the ticket keeps of it.
-func (s *solanaReserve) offer(ctx context.Context, bh rpc.Blockhash, operatorID, nodeID uint64, ticketID [16]byte, payer solana.PublicKey, maxPrice uint64, expiresAt int64) (string, solanaOffer, error) {
+func (s *solanaReserve) offer(ctx context.Context, bh rpc.Blockhash, operatorID, nodeID uint64, ticketID [16]byte, payer, grant solana.PublicKey, maxPrice uint64, expiresAt int64) (string, solanaOffer, error) {
 	d, signer := s.d, s.rail.Signing
+	args := zsescrow.OpenArgs{TicketID: ticketID, Payer: payer, MaxPrice: maxPrice, ExpiresAt: expiresAt}
 	ixs := []solana.Instruction{
 		solana.SetComputeUnitLimit(openComputeUnitLimit),
 		solana.SetComputeUnitPrice(openComputeUnitPrice),
-		solana.TransferChecked(d.TokenAccount(payer), d.Mint, d.Vault(d.Node(operatorID, nodeID)), payer, maxPrice, s.rail.Config.USDCDecimals),
-		d.Open(signer, operatorID, nodeID, zsescrow.OpenArgs{TicketID: ticketID, Payer: payer, MaxPrice: maxPrice, ExpiresAt: expiresAt}),
+	}
+	if grant.IsZero() {
+		ixs = append(ixs,
+			solana.TransferChecked(d.TokenAccount(payer), d.Mint, d.Vault(d.Node(operatorID, nodeID)), payer, maxPrice, s.rail.Config.USDCDecimals),
+			d.Open(signer, operatorID, nodeID, args))
+	} else {
+		ixs = append(ixs, d.OpenFromGrant(signer, operatorID, nodeID, grant, args))
 	}
 	m, err := solana.Compile(signer, bh.Hash, ixs, solana.Legacy)
 	if err != nil {

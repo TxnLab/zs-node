@@ -208,6 +208,9 @@ type solanaNode struct {
 	payer              solKey
 	operatorID, nodeID uint64
 	config             *zsescrow.Config
+	// grant, when set, pays for payer's tickets, and payer is an agent's key
+	// on it (useGrant).
+	grant solana.PublicKey
 	// rail, when set, adjusts the rail serve builds the server on.
 	rail func(*SolanaRail)
 }
@@ -291,13 +294,17 @@ func (n *solanaNode) request(t *testing.T) ticket.ReserveRequest {
 	if _, err := rand.Read(id[:]); err != nil {
 		t.Fatal(err)
 	}
-	return n.sign(t, ticket.ReserveRequest{
+	req := ticket.ReserveRequest{
 		Model:          "gpt-test",
 		InputCount:     100,
 		MaxOutputCount: 50,
 		TicketID:       base64.StdEncoding.EncodeToString(id[:]),
 		Deployment:     n.deployment,
-	})
+	}
+	if !n.grant.IsZero() {
+		req.GrantID = n.grant.String()
+	}
+	return n.sign(t, req)
 }
 
 func (n *solanaNode) sign(t *testing.T, req ticket.ReserveRequest) ticket.ReserveRequest {
@@ -322,7 +329,7 @@ func (n *solanaNode) completeOpen(t *testing.T, tkt *ticket.Ticket, offer []byte
 	}
 	spec := zsescrow.OpenOfferSpec{
 		NodeSigning: n.node.pub(), OperatorID: n.operatorID, NodeID: n.nodeID,
-		Payer: n.payer.pub(), PayerUSDC: n.d.TokenAccount(n.payer.pub()), Decimals: n.config.USDCDecimals,
+		Payer: n.payer.pub(), Grant: n.grant, PayerUSDC: n.d.TokenAccount(n.payer.pub()), Decimals: n.config.USDCDecimals,
 		TicketID: ticketID, MaxPrice: tkt.MaxPrice, ExpiresAt: tkt.ExpiresAt,
 	}
 	completed, err := zsescrow.CompleteOpenOffer(context.Background(), n.d, offer, spec, n.payer)

@@ -507,6 +507,7 @@ func (m *rateLimitMetrics) RecordDenied(bucket string) {
 type capacityMetrics struct {
 	denied       *prometheus.CounterVec
 	fundsGate    *prometheus.CounterVec
+	grantRefused *prometheus.CounterVec
 	freeQuota    *prometheus.CounterVec
 	freeBudget   *prometheus.CounterVec
 	freeTokens   prometheus.Counter
@@ -528,6 +529,13 @@ func newCapacityMetrics(reg prometheus.Registerer, models []string) *capacityMet
 			prometheus.CounterOpts{
 				Name: "zs_reserve_funds_gate_total",
 				Help: "Reserves refused by the payer prepaid-pool opt-in gate (zs.require_payer_optin), by outcome. `not_opted_in` = 403 (payer holds no escrow-app opt-in). `cold_miss_budget` = 503 fail-closed (the cold-miss budget was exhausted, denying NEW payers a chain read under a rotating-address flood — a sustained non-zero rate is the operator alert that the funds gate is under pressure). `chain_error` = the opt-in probe itself failed (transient algod). On the Solana rail the gate checks the payer's USDC token account instead, on every reserve: `usdc_account_unusable` = 403 (the account is missing, frozen, or not the payer's of the escrow's mint), and the other two outcomes count its own budget and RPC failures.",
+			},
+			[]string{"outcome"},
+		),
+		grantRefused: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "zs_reserve_grant_refused_total",
+				Help: "Reserves naming a spending grant that were refused, by outcome. A `grant_…` outcome = 403 with that code: the grant or the agent's key on it won't pay for the ticket (`grant_ticket_too_long` and `grant_operator_not_approved` are about this node: its expires_after, or its operator missing from the grant's list). `cold_miss_budget` = 503 fail-closed (too many new agents or grants at once). `chain_error` = 503, the grant could not be read.",
 			},
 			[]string{"outcome"},
 		),
@@ -572,7 +580,7 @@ func newCapacityMetrics(reg prometheus.Registerer, models []string) *capacityMet
 			},
 		),
 	}
-	reg.MustRegister(m.denied, m.fundsGate, m.freeQuota, m.freeBudget, m.freeTokens, m.freeCredits, m.payerSlotCap, m.abuseBanned)
+	reg.MustRegister(m.denied, m.fundsGate, m.grantRefused, m.freeQuota, m.freeBudget, m.freeTokens, m.freeCredits, m.payerSlotCap, m.abuseBanned)
 	// Pre-materialize each declared model at zero so a dashboard shows a flat
 	// line from boot rather than a gap until the first denial (same reason as
 	// toolLoopOutcomes / rateLimitBuckets / hfOutcomes).
@@ -582,6 +590,9 @@ func newCapacityMetrics(reg prometheus.Registerer, models []string) *capacityMet
 	}
 	for _, outcome := range []string{"not_opted_in", "cold_miss_budget", "chain_error"} {
 		m.fundsGate.WithLabelValues(outcome)
+	}
+	for _, outcome := range []string{"cold_miss_budget", "chain_error"} {
+		m.grantRefused.WithLabelValues(outcome)
 	}
 	for _, outcome := range []string{"exhausted", "cold_miss_budget", "chain_error"} {
 		m.freeQuota.WithLabelValues(outcome)
@@ -615,6 +626,15 @@ func (m *capacityMetrics) RecordFundsGate(outcome string) {
 		return
 	}
 	m.fundsGate.WithLabelValues(outcome).Inc()
+}
+
+// RecordGrantRefused counts a reserve refused on its spending grant, by the
+// grant.Reason or "cold_miss_budget" / "chain_error". Nil-safe.
+func (m *capacityMetrics) RecordGrantRefused(outcome string) {
+	if m == nil {
+		return
+	}
+	m.grantRefused.WithLabelValues(outcome).Inc()
 }
 
 // RecordFreeQuota increments the free-ticket-quota refusal counter for the given

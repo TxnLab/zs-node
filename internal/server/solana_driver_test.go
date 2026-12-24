@@ -121,7 +121,7 @@ func (n *solanaNode) endingMessage(t *testing.T, pre *solana.Instruction, ix sol
 
 func (n *solanaNode) end(t *testing.T, rc *requestContext) zsescrow.Ending {
 	return zsescrow.Ending{Submitter: n.node.pub(), OperatorID: n.operatorID, NodeID: n.nodeID, TicketID: n.ticketID(t, rc),
-		RentPayer: n.d.RentPool(n.payer.pub()), Payer: n.payer.pub()}
+		RentPayer: n.rentPayer(n.payer.pub()), Payer: n.payer.pub(), Grant: n.grant}
 }
 
 // sentMessage parses one sent transaction, checking the node signed it.

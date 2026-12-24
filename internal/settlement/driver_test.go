@@ -83,6 +83,7 @@ func (f *fakeConfirmer) callCount() int {
 type fakeSubmitter struct {
 	mu       sync.Mutex
 	calls    []escrow.SettleArgs
+	lapses   []escrow.SettleLapsedArgs
 	nextErr  error
 	nextTxID string
 	notify   chan struct{}
@@ -104,8 +105,9 @@ func (f *fakeSubmitter) ComposeSettleStandalone(_ context.Context, args escrow.S
 	return escrow.CallResult{TxID: txID}, nil
 }
 
-func (f *fakeSubmitter) ComposeSettleLapsed(_ context.Context, _ escrow.SettleLapsedArgs, _ transaction.TransactionSigner, _ string) (escrow.CallResult, error) {
+func (f *fakeSubmitter) ComposeSettleLapsed(_ context.Context, args escrow.SettleLapsedArgs, _ transaction.TransactionSigner, _ string) (escrow.CallResult, error) {
 	f.mu.Lock()
+	f.lapses = append(f.lapses, args)
 	err := f.nextErr
 	txID := f.nextTxID
 	f.mu.Unlock()
@@ -209,6 +211,80 @@ func TestSettledPayerRefund_ZeroRefundWhenNoPayerInner(t *testing.T) {
 	}
 }
 
+// A grant's refund never leaves the contract, so a finalizer has no transfer to
+// the payer to read: the refund is what the payout and the fee left. One with
+// no transfer at all may be a first half, so the estimate answers.
+func TestSettledPayerRefund_Grant(t *testing.T) {
+	agent, operator, treasury := crypto.GenerateAccount(), crypto.GenerateAccount(), crypto.GenerateAccount()
+	opUp := models.PendingTransactionResponse{Transaction: types.SignedTxn{Txn: types.Transaction{Type: types.ApplicationCallTx}}}
+	entry := Entry{
+		TicketID: "tkt-grant", PayerAddr: agent.Address.String(), GrantID: 42, MaxPrice: 5_500_000,
+		AckTxID: "ACK_TXID", Receipt: &ticket.UsageReceipt{AmountCharged: 4_000_000},
+	}
+	free := entry
+	free.Receipt = &ticket.UsageReceipt{}
+	cases := []struct {
+		name   string
+		entry  Entry
+		inners []models.PendingTransactionResponse
+		want   uint64
+	}{
+		{"payout and fee", entry, []models.PendingTransactionResponse{opUp, axferInner(operator.Address, 4_000_000), axferInner(treasury.Address, 400_000)}, 1_100_000},
+		{"payout alone", entry, []models.PendingTransactionResponse{opUp, axferInner(operator.Address, 4_000_000)}, 1_500_000},
+		{"first half", entry, []models.PendingTransactionResponse{opUp}, 1_500_000},
+		{"nothing charged", free, []models.PendingTransactionResponse{opUp}, 5_500_000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newTestDriverWithConfirmer(t, NewMemoryStore(), &fakeSubmitter{}, &fakeConfirmer{confirmedRound: 42, inners: tc.inners})
+			if got := d.settledPayerRefund(t.Context(), tc.entry); got != tc.want {
+				t.Errorf("refund = %d, want %d", got, tc.want)
+			}
+		})
+	}
+	// With the ticket's fee read off its box, the estimate is what the grant got.
+	d := newTestDriver(t, NewMemoryStore(), &fakeSubmitter{})
+	snap := entry
+	snap.FeeBps = 1000
+	if got := d.settledPayerRefund(t.Context(), snap); got != 1_100_000 {
+		t.Errorf("refund by the ticket's own fee = %d, want 1100000", got)
+	}
+}
+
+// Both of the driver's calls name the grant that paid: its boxes are where the
+// contract returns the money, and a call without them reverts.
+func TestDriver_EndingsNameTheGrant(t *testing.T) {
+	ticketID := base64.StdEncoding.EncodeToString(make([]byte, 16))
+	for _, status := range []Status{StatusServed, StatusPendingLapse} {
+		t.Run(string(status), func(t *testing.T) {
+			store, sub := NewMemoryStore(), &fakeSubmitter{nextTxID: "TX"}
+			store.entries[ticketID] = &Entry{
+				TicketID: ticketID, Receipt: signedReceipt(t, ticketID, 41), MaxPrice: 100,
+				PayerAddr: crypto.GenerateAccount().Address.String(), GrantID: 42,
+				Status: status, LapseDeadline: time.Unix(1_700_000_000, 0),
+			}
+			d := newTestDriverWithConfirmer(t, store, sub, &fakeConfirmer{confirmedRound: 42})
+			var got uint64
+			if status == StatusServed {
+				d.drainReady(t.Context())
+				if len(sub.calls) != 1 {
+					t.Fatalf("%d settles, want 1", len(sub.calls))
+				}
+				got = sub.calls[0].GrantID
+			} else {
+				d.drainLapseReady(t.Context())
+				if len(sub.lapses) != 1 {
+					t.Fatalf("%d lapses, want 1", len(sub.lapses))
+				}
+				got = sub.lapses[0].GrantID
+			}
+			if got != 42 {
+				t.Errorf("the call names grant %d, want 42", got)
+			}
+		})
+	}
+}
+
 // A payout the contract forfeited to the treasury settles like any other, so
 // the WARN is the operator's only signal. The note is the match key: a
 // treasury leg without it (the protocol fee) must not warn.
@@ -248,6 +324,14 @@ func TestSettledPayerRefund_WarnsOnForfeitedPayout(t *testing.T) {
 	}
 	if strings.Contains(out, payer.Address.String()) {
 		t.Errorf("WARN must not carry the payer address:\n%s", out)
+	}
+
+	buf.Reset()
+	granted := entry
+	granted.GrantID, granted.MaxPrice = 42, 2_000_000
+	d.settledPayerRefund(t.Context(), granted)
+	if got := strings.Count(buf.String(), "operator payout forfeited"); got != 1 {
+		t.Errorf("a grant's ticket: %d forfeit WARNs, want 1", got)
 	}
 
 	buf.Reset()
@@ -1252,12 +1336,17 @@ func TestDriver_LapsePath_HappyPath(t *testing.T) {
 	}
 }
 
-// algodRejectingSubmit serves suggested-params and answers the submit with
-// algod's real logic-eval-error shape for the given PC.
-func algodRejectingSubmit(t *testing.T, pc uint64) protoalgod.Client {
+// algodRejectingSubmit serves suggested-params and app 1234 running program,
+// and answers the submit with algod's real logic-eval-error shape for the
+// given PC.
+func algodRejectingSubmit(t *testing.T, program []byte, pc uint64) protoalgod.Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v2/applications/1234"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"id":1234,"params":{"creator":"","approval-program":%q,"clear-state-program":""}}`,
+				base64.StdEncoding.EncodeToString(program))
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v2/transactions/params"):
 			w.Header().Set("Content-Type", "application/json")
 			gh := base64.StdEncoding.EncodeToString(make([]byte, 32))
@@ -1297,7 +1386,7 @@ func TestDriver_LapsePath_RealClientRevertReachesTheSwitch(t *testing.T) {
 	}
 	var pc uint64
 	for probe := uint64(0); probe < 200_000 && pc == 0; probe++ {
-		if msg, ok := spec.ApprovalErrorMessage(probe); ok && msg == escrow.AssertTooEarlyToLapseSettle {
+		if msg, ok := spec.ApprovalErrorMessage(spec.ApprovalProgram, probe); ok && msg == escrow.AssertTooEarlyToLapseSettle {
 			pc = probe
 		}
 	}
@@ -1312,7 +1401,7 @@ func TestDriver_LapsePath_RealClientRevertReachesTheSwitch(t *testing.T) {
 	signer := crypto.GenerateAccount()
 	treasury := crypto.GenerateAccount()
 
-	client, err := escrow.NewClient(1234, algodRejectingSubmit(t, pc))
+	client, err := escrow.NewClient(1234, algodRejectingSubmit(t, spec.ApprovalProgram, pc))
 	if err != nil {
 		t.Fatalf("escrow.NewClient: %v", err)
 	}
@@ -1384,7 +1473,7 @@ var lapseRevertMessages = map[error]string{
 
 // lapseRevert builds the error ComposeSettleLapsed actually returns: the
 // *escrow.ApprovalError the client produces after resolving algod's
-// "assert failed pc=NNN" through the ARC-56 source map. It must stay the real
+// "assert failed pc=NNN" in the app's own program. It must stay the real
 // type, not a hand-wrapped stand-in that merely satisfies errors.Is — the
 // driver also reads Message, and a stand-in leaves every Message-dependent
 // branch exercised by nothing.
@@ -1914,10 +2003,10 @@ func logLineContaining(t *testing.T, logs, want string) string {
 	return found
 }
 
-// A revert whose PC the embedded ARC-56 can't resolve is the state the four
-// routed cases all miss at once — the deployed app being older than this
-// binary. It must stay a retry (we can't prove it's permanent) but say what it
-// is, because the fix is an upgrade and not more waiting.
+// A revert no known program names is the state the four routed cases all miss
+// at once: the app runs a contract version this binary doesn't know, or it
+// couldn't be read. It must stay a retry (we can't prove it's permanent) but
+// say what it is, because the usual fix is an upgrade and not more waiting.
 //
 // The PC and ticket id here differ from the ones the final-attempt twin below
 // uses, deliberately: both tests assert the alarm carries them, and with a
@@ -1974,11 +2063,12 @@ func TestDriver_LapsePath_UnclassifiableRevertRetriesAndNamesItself(t *testing.T
 	if !strings.Contains(alarm, "level=WARN") {
 		t.Errorf("alarm = %q, want level=WARN", alarm)
 	}
-	// The remedy clause, not just the symptom. "Unrecognized reason" alone is
-	// an unactionable warning on a retry that will spin until the budget burns;
-	// naming the app/binary mismatch is the entire diagnostic payload.
-	if !strings.Contains(alarm, "deployed escrow app matches this binary") {
-		t.Errorf("alarm = %q, want the clause naming the remedy", alarm)
+	// The remedies, not just the symptom. "Unrecognized reason" alone is an
+	// unactionable warning on a retry that will spin until the budget burns.
+	for _, remedy := range []string{"algod is reachable", "this release supports the deployed escrow app"} {
+		if !strings.Contains(alarm, remedy) {
+			t.Errorf("alarm = %q, want it to name the remedy %q", alarm, remedy)
+		}
 	}
 	if !strings.Contains(alarm, "revert_pc=4711") {
 		t.Errorf("alarm = %q, want the PC an operator needs to diagnose the version skew", alarm)
@@ -2039,6 +2129,80 @@ func TestDriver_LapsePath_UnclassifiableRevertStillNamedOnTheFinalAttempt(t *tes
 	}
 	if !strings.Contains(alarm, "ticket_id=tik-final") {
 		t.Errorf("alarm = %q, want the ticket_id correlation key", alarm)
+	}
+}
+
+// A revert with no name of its own takes the route its ticket's box gives it.
+// Each entry is on its last attempt, so one the box doesn't route ends `failed`.
+func TestDriver_LapsePath_AnUnnamedRevertIsRoutedByTheBox(t *testing.T) {
+	const ticketID = "AAAAAAAAAAAAAAAAAAAAAA=="
+	now := time.Unix(1_700_000_000, 0)
+	pending := func(deadline time.Time) *escrow.TicketRecord {
+		return &escrow.TicketRecord{
+			Status:    escrow.StatusPendingSettle,
+			PendingBy: escrow.PendingByOperator,
+			ExpiresAt: uint64(deadline.Unix()),
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		reader   *fakeStateReader
+		want     Status
+		tooEarly int
+		// lastErr is what the row's last_error must name.
+		lastErr string
+		frozen  bool
+	}{
+		{name: "gone: the payer's ack settled it", reader: &fakeStateReader{}, want: StatusSettled},
+		{
+			name: "frozen", reader: &fakeStateReader{rec: &escrow.TicketRecord{Status: escrow.StatusFrozen}},
+			want: StatusFailed, lastErr: escrow.AssertTicketNotPendingSettle, frozen: true,
+		},
+		{
+			name: "pending, its deadline ahead", reader: &fakeStateReader{rec: pending(now.Add(time.Hour))},
+			want: StatusPendingLapse, tooEarly: 1, lastErr: escrow.AssertTooEarlyToLapseSettle,
+		},
+		{name: "pending, its deadline past", reader: &fakeStateReader{rec: pending(now.Add(-time.Hour))}, want: StatusFailed, lastErr: "pc=4711"},
+		{name: "open", reader: &fakeStateReader{rec: &escrow.TicketRecord{Status: escrow.StatusOpen, ExpiresAt: uint64(now.Add(time.Hour).Unix())}}, want: StatusFailed, lastErr: "pc=4711"},
+		{name: "unreadable", reader: &fakeStateReader{err: errors.New("algod unavailable")}, want: StatusFailed, lastErr: "pc=4711"},
+		{name: "no reader wired", want: StatusFailed, lastErr: "pc=4711"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewMemoryStore()
+			store.entries[ticketID] = &Entry{
+				TicketID: ticketID, Status: StatusLapseSettling, LapseAttempts: 5, LapseDeadline: now.Add(-time.Minute),
+			}
+			var logs bytes.Buffer
+			drv := &Driver{cfg: DriverConfig{
+				Log:              slog.New(slog.NewTextHandler(&logs, nil)),
+				Store:            store,
+				Now:              func() time.Time { return now },
+				MaxLapseAttempts: 5,
+			}}
+			if tc.reader != nil {
+				drv.cfg.StateReader = tc.reader
+			}
+			drv.handleLapseError(t.Context(), *store.entries[ticketID], &escrow.ApprovalError{
+				Method: "settleLapsed", PC: 4711, Err: errors.New("logic eval error: assert failed pc=4711"),
+			})
+
+			got, err := store.Get(t.Context(), ticketID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != tc.want || got.LapseTooEarlyAttempts != tc.tooEarly {
+				t.Errorf("status %q after %d too-early retries, want %q after %d", got.Status, got.LapseTooEarlyAttempts, tc.want, tc.tooEarly)
+			}
+			if !strings.Contains(fmt.Sprint(got.LastError), tc.lastErr) {
+				t.Errorf("last error %v, want it to name %q", got.LastError, tc.lastErr)
+			}
+			if strings.Contains(logs.String(), "ticket FROZEN") != tc.frozen {
+				t.Errorf("logs = %s, want the FROZEN alert: %v", logs.String(), tc.frozen)
+			}
+			if !strings.Contains(logs.String(), "unrecognized reason") {
+				t.Errorf("logs = %s, want the unnamed revert reported whatever its route", logs.String())
+			}
+		})
 	}
 }
 
@@ -2166,7 +2330,7 @@ func TestDriver_LapsePath_SwitchIsAWhitelistNotAPrefix(t *testing.T) {
 	}
 }
 
-// A revert the ARC-56 DID resolve but the switch above doesn't handle must not
+// A revert that has a name but no case in the switch above must not
 // be reported as version skew — that sends an operator hunting a contract/binary
 // mismatch that isn't there. Reachable today: settleLapsed calls
 // finalizeSettlement, whose 'amountCharged + fee exceeds maxPrice' assert is a
@@ -2196,7 +2360,7 @@ func TestDriver_LapsePath_ResolvedButUnhandledRevertIsNotVersionSkew(t *testing.
 	})
 
 	if strings.Contains(logs.String(), "unrecognized reason") {
-		t.Errorf("log = %q, want no version-skew warning for a revert the ARC-56 named", logs.String())
+		t.Errorf("log = %q, want no version-skew warning for a revert with a name", logs.String())
 	}
 	got, err := store.Get(context.Background(), "ticket")
 	if err != nil {
@@ -2707,7 +2871,7 @@ func TestDriver_PreflightOpen_StateReader_HappyPath(t *testing.T) {
 // been. The driver observes only in the first case.
 func TestDriver_ExternallyFinalized_SettleDayTracker(t *testing.T) {
 	const day = uint64(20_000)
-	servedAt := dayStart(day)
+	servedAt := midday(day)
 
 	cases := []struct {
 		name      string
@@ -2738,11 +2902,11 @@ func TestDriver_ExternallyFinalized_SettleDayTracker(t *testing.T) {
 			drv.tickOnce(ctx)
 
 			// Probe on the same day, where the two outcomes actually differ:
-			// warm ⇒ the tracker knows the boxes carry `day`, so no catch-up
-			// loop runs and the group funds ZERO op-ups; cold ⇒ it falls back
-			// to the unknown-tracker headroom slot. (A later probe day would
-			// not discriminate — a 2-day gap also costs exactly one op-up.)
-			got := tracker.GapOpUps(dayStart(day))
+			// warm ⇒ the tracker knows the boxes carry `day`, so neither ring
+			// moves and the group funds ZERO op-ups; cold ⇒ it falls back to
+			// the unknown-tracker headroom slot. (The next day would not
+			// discriminate — a day change also costs exactly one op-up.)
+			got := tracker.GapOpUps(midday(day))
 			want := uint64(unknownGapOpUps)
 			if tc.wantWarm {
 				want = 0

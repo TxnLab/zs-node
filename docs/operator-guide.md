@@ -321,7 +321,8 @@ arithmetic applies to unified memory shared with the OS.
 - **Privacy note — your algod provider learns payer addresses.** Admission
   probes the payer's account before serving: a funds-gate
   `AccountInformation(payer)` (escrow opt-in check) and, on the free tier, a
-  `freeTicketAllowance(payer)` simulate. Both carry the payer's Algorand
+  `freeTicketAllowance(payer)` simulate. An agent on a spending grant is
+  looked up by its own address instead. Each of these carries the payer's
   address to whatever algod you point at, so a third-party public RPC sees
   which payer is reserving on your node — a stable pseudonym, though never
   the prompt. There is no protocol-level fix today (dropping the gates would
@@ -4127,10 +4128,11 @@ zs:
   settles for **2**; a request **billed 0** fires only the refund and
   settles for **3**. Most failures are billed 0 — every failure caused by
   your own infrastructure is (see [When a failed request still
-  bills](#when-a-failed-request-still-bills)), so those settle for 3. It goes above 5 only on a
-  node's first settle after several idle days, which additionally funds
-  the revenue-ring catch-up op-ups — a one-off that amortizes across the
-  requests that follow.
+  bills](#when-a-failed-request-still-bills)), so those settle for 3. A
+  node's first settles of each UTC day cost 1 more, or up to 4 more after
+  weeks idle, to bring its daily revenue history up to date. That lasts
+  until the node sees one of the day's settles finish, usually under a
+  minute.
 
   Set `algo_txns` to the count of `minTxnFee` units to recover; the node
   converts it to microUSDC at reserve using its cached ALGO/USD oracle —
@@ -4224,6 +4226,34 @@ Practical effects:
 You can update `zs.models[<id>].pricing` and reload — in-flight tickets
 carry their own pinned rate, so a price change only affects new reserves.
 (See [Day 2 § Update pricing](#update-pricing).)
+
+### Spending grants
+
+A payer can put USDC into the escrow as a **spending grant** and list the
+keys that may spend from it, each with its own limits. That suits agents such
+as CI jobs: the key needs no USDC, no ALGO or SOL, and no account on chain.
+When one of those keys reserves on your node, the ticket is paid from the
+grant, and you are paid from the ticket as usual.
+
+There is nothing to configure. Three things are worth knowing:
+
+- **You pay the same network fees** as for any other ticket: your signing
+  address sends the `open()` and the settlement, and the agent never pays.
+- **The grant's owner chooses who may be paid.** A grant can name up to
+  8 operators. If yours isn't among them, your node refuses with
+  `403 grant_operator_not_approved` and the caller goes to another operator.
+- **A ticket must be over within 24 hours**, counting its lifetime
+  (`expires_after`) and the settlement grace. A model whose `expires_after` is
+  close to a day can't be bought from a grant (`403 grant_ticket_too_long`).
+
+On Algorand your node accepts grants once the deployed escrow contract has
+them. It checks at startup, so **restart it after a contract update**. Until
+then it logs `the deployed escrow app has no spending grants` at startup and
+answers these reserves with `400 grants_unsupported`; everything else works as
+before.
+
+A free model on Algorand can't be bought from a grant (`403
+grant_free_ticket`). On Solana it can, and it spends nothing from the grant.
 
 ### Capacity & memory
 
@@ -5841,6 +5871,7 @@ Key metrics:
 | `zs_reserve_capacity_denied_total{model}` | Counter | Reserves rejected with `429 no_capacity` because the model was already at its `max_active_tickets` ceiling — the actionable "we're turning callers away" signal. **Alert on a sustained `rate() > 0`**: raise `max_active_tickets` (and the matching engine slots / VRAM) or add nodes. Distinct from `zs_ratelimit_denied_total` (per-IP/account throttle). |
 | `zs_reserve_payer_slot_cap_denied_total{model}` | Counter | Reserves rejected with `429 payer_slot_cap` because a single authenticated payer already held its per-model `zs.payer_slot_cap` share. Distinct from `zs_reserve_capacity_denied_total` (the whole pool is full) — a non-zero rate here is *one* payer repeatedly reaching for more than its share (expected under abuse). If it's a legitimate high-parallelism payer being pinched, raise `zs.payer_slot_cap` (globally or per-model). |
 | `zs_reserve_free_quota_total{outcome}` | Counter | Reserves for a **free** model refused by the per-payer daily free-ticket quota the escrow contract enforces. `exhausted` = `403` (the payer spent its 24h allowance; the message and `Retry-After` carry the reset) — a low background rate is normal on a popular free model, not a fault. `cold_miss_budget` / `chain_error` = `503` fail-closed, the allowance read was budget-denied or algod failed; **alert on a sustained rate of those two**, since they mean free reserves are being turned away for an infrastructure reason, not a policy one. Paid reserves never touch this counter. |
+| `zs_reserve_grant_refused_total{outcome}` | Counter | Reserves paid from a [spending grant](#spending-grants) that were refused. An outcome starting with `grant_` is the code the caller got with a `403`: the grant, or the agent's key on it, won't pay for the ticket. Most are limits its owner set, and nothing on your node is wrong. `cold_miss_budget` / `chain_error` = `503 grant_unavailable`, the grant couldn't be read; **alert on a sustained rate of those two**. |
 | `zs_hf_coordinates_total{result}` | Counter | HuggingFace Hub model-info lookups — both the startup tag warm and the advisory `?expand=coordinates` deep path — by outcome: `hit` (fetched coordinates and/or tags), `negative` (repo didn't resolve / 404), `error` (transient — timeout / 429 / 5xx / gated), `cached` (served warm). Zero when `discover_huggingface` is off. A `hit` rate confirms discovery is working; a sustained `error` rate means HF is unreachable, rate-limiting, or blocked. Advisory — never affects routing/pricing/settlement. |
 | `zs_ratelimit_denied_total{bucket}` | Counter | Requests denied by the public-facing rate limiter, by bucket |
 | `zs_builtin_tool_invocations_total{tool}` | Counter | Tool dispatches by tool name |
@@ -6288,6 +6319,30 @@ that's the allowance read failing (algod unreachable, or a
 rotating-address flood exhausting the cold-miss budget), and it turns
 away legitimate free reserves. Treat that like an algod-connectivity
 alert.
+
+### Reserve returns 403 `grant_…`
+
+The caller pays from a [spending grant](#spending-grants), and the grant or
+the caller's key on it won't pay for this ticket. The code says why: the grant
+or key is revoked, expired or unknown, a limit is reached, or the balance is
+too low. The message tells the caller, and there is nothing to change on your
+node: a daily limit starts over after 24 hours, the limit on open tickets frees
+up as tickets end, and the grant's owner can change the rest. Three codes are
+about your node:
+
+- `grant_operator_not_approved`: the owner's list of operators doesn't include
+  yours. Ask the owner to add your operator id if you expected this work.
+- `grant_ticket_too_long`: the model's `expires_after` plus the settlement
+  grace is over 24 hours, less 30 seconds for the chain's clock. Lower
+  `expires_after`.
+- `grant_free_ticket`: the model is free, and on Algorand a grant pays only for
+  tickets with a price.
+
+A `503 grant_unavailable` is different: your node couldn't read the grant.
+`zs_reserve_grant_refused_total` says why. On `chain_error`, check your algod or
+Solana RPC, as for any other failed chain read; the log line has the cause. On
+`cold_miss_budget` the RPC is fine, and more new agents or grants arrived at
+once than your node reads at a time.
 
 ### `llama-server` crash loops
 

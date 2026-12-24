@@ -68,6 +68,7 @@ type Entry struct {
 	Receipt    *ticket.UsageReceipt
 	MaxPrice   uint64
 	PayerAddr  string // verified-on-chain sender of the open() payment; receives the refund on settle's inner pay
+	GrantID    uint64 // the Algorand spending grant that paid, whose agent PayerAddr then is and which the refund goes back to; 0 for the payer's own money. A Solana ticket's account names its grant. Blanked on a terminal row with PayerAddr
 	ServedAt   time.Time
 	Status     Status
 	SettleTxID string // operator-side gtxn[0] (first-half) txid; recorded when status transitions to settling

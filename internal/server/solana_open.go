@@ -113,14 +113,14 @@ func (s *Server) verifySolanaOpen(ctx context.Context, rc *requestContext) error
 		cancel()
 		if lerr != nil || res.Err != nil {
 			t.stop()
-			return openNotLanded(res, lerr)
+			return openNotLanded(rc, res, lerr)
 		}
 	}
 	if s.solana.rail.Strict {
 		if res, err := t.wait(ctx); err != nil || res.Err != nil {
 			// A request that gave up stops the node landing its open.
 			t.stop()
-			return openNotLanded(res, err)
+			return openNotLanded(rc, res, err)
 		}
 	}
 	rc.solanaOpen = t
@@ -132,7 +132,7 @@ func (s *Server) verifySolanaOpen(ctx context.Context, rc *requestContext) error
 
 // openNotLanded is the refusal for an open the node waited on and that
 // didn't land.
-func openNotLanded(res rpc.SignatureResult, err error) error {
+func openNotLanded(rc *requestContext, res rpc.SignatureResult, err error) error {
 	switch {
 	case errors.Is(err, rpc.ErrExpired):
 		return refusePayment("open expired without landing", nil)
@@ -141,7 +141,7 @@ func openNotLanded(res rpc.SignatureResult, err error) error {
 	case err != nil:
 		return refusePayment("open status unavailable", err)
 	case res.Err != nil:
-		category, _ := classifyOpenTxErr(res.Err)
+		category, _ := classifyOpenTxErr(res.Err, rc.admitted.Grant)
 		return refuseOpen("open failed on chain", category)
 	}
 	return nil
@@ -150,10 +150,10 @@ func openNotLanded(res rpc.SignatureResult, err error) error {
 // settleSolanaOpen returns what the node does once a request's open is
 // decided. Only now is the open proven paid, so the penalty box's paid
 // credit waits for it; one that landed and failed is the payer's double
-// spend when its funds fell short after preflight, and takes the strike a
-// preflight refusal would have.
+// spend when its funds, or its grant, fell short after preflight. That is a
+// strike: the node has worked for it, and paid its fee.
 func (s *Server) settleSolanaOpen(rc *requestContext) func(*openTrack) {
-	payer, proven, ticketID := rc.admitted.PayerAddr, rc.admitted.SigVerified, rc.ticketID
+	payer, proven, ticketID, from := rc.admitted.PayerAddr, rc.admitted.SigVerified, rc.ticketID, rc.admitted.Grant
 	return func(t *openTrack) {
 		if t.err != nil {
 			return
@@ -164,7 +164,7 @@ func (s *Server) settleSolanaOpen(rc *requestContext) func(*openTrack) {
 			}
 			return
 		}
-		category, payerShort := classifyOpenTxErr(t.res.Err)
+		category, payerShort := classifyOpenTxErr(t.res.Err, from)
 		s.log.Warn("payer's open landed and failed", slog.String("ticket_id", ticketID), slog.String("category", category))
 		if payerShort && s.penaltyBox != nil && proven {
 			s.penaltyBox.RecordUnfundedOpen(payer)
@@ -175,14 +175,15 @@ func (s *Server) settleSolanaOpen(rc *requestContext) func(*openTrack) {
 // refuseSolanaOpen answers a preflight refusal. The cluster's error names
 // the failing instruction, so the refusal can say whose shortfall it was:
 // the payer's (a strike, as for an unopted payer on Algorand) or the node's
-// own signing key, which pays the open's fee.
+// own signing key, which pays the open's fee. A grant's shortfall is no strike
+// here: other agents share its limits, and nothing has been done for this one.
 func (s *Server) refuseSolanaOpen(rc *requestContext, err error) error {
 	var rerr *rpc.Error
 	errors.As(err, &rerr)
-	category, payerShort := classifyOpenTxErr(rerr.TxErr())
+	category, payerShort := classifyOpenTxErr(rerr.TxErr(), rc.admitted.Grant)
 	switch {
 	case payerShort:
-		if s.penaltyBox != nil && rc.admitted.SigVerified {
+		if s.penaltyBox != nil && rc.admitted.SigVerified && rc.admitted.Grant.none() {
 			s.penaltyBox.RecordUnfundedOpen(rc.admitted.PayerAddr)
 		}
 	case category == "node_fee":
@@ -200,8 +201,11 @@ func isPreflightRefusal(err error) bool {
 }
 
 // classifyOpenTxErr names the TransactionError an open failed with, in
-// preflight or on chain, and reports whether the payer's funds fell short.
-func classifyOpenTxErr(txErr json.RawMessage) (category string, payerShort bool) {
+// preflight or on chain, and reports whether the payer's funds fell short, or
+// the grant it spends from. An open the grant wouldn't pay for is named by the
+// reason the reserve would have been refused with: another ticket reached the
+// limit first.
+func classifyOpenTxErr(txErr json.RawMessage, from payingGrant) (category string, payerShort bool) {
 	switch rpc.TxErrName(txErr) {
 	case "BlockhashNotFound":
 		return "blockhash_expired", false
@@ -210,6 +214,12 @@ func classifyOpenTxErr(txErr json.RawMessage) (category string, payerShort bool)
 		return "node_fee", false
 	case "InstructionError":
 		index, code, ok := instructionCustomError(txErr)
+		if !from.none() {
+			if reason, named := zsescrow.GrantOpenRefusal(code); ok && named && index == openFromGrantIndex {
+				return string(reason), true
+			}
+			return "contract", false
+		}
 		switch {
 		case ok && index == openTransferIndex && code == tokenErrInsufficientFunds:
 			return "usdc_insufficient", true

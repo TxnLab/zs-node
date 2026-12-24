@@ -97,6 +97,12 @@ type Server struct {
 	// construction stays a single, explicit step.
 	freeQuotaEscrow freeAllowanceReader
 
+	// grants says whether the spending grant a reserve names would pay for its
+	// ticket. NIL when the deployed Algorand app has no grants, and a reserve
+	// naming one is then refused: here nil means "refuse", since an open from
+	// a grant would revert. See grant_gate.go.
+	grants *grantGate
+
 	// penaltyBox bans a payer that persistently grabs reserve slots without
 	// paying (reserve-and-abandon) or repeatedly trips the per-payer slot cap.
 	// Nil when zs.reserve_abuse_ban is off; only proven (signature-
@@ -145,9 +151,10 @@ type Server struct {
 
 	// settleDay is the lower bound on the day this node last settled,
 	// maintained by the settlement driver. The settle-group composers read
-	// it to size the group's op-up fee to the revenue-ring catch-up work a
-	// long-idle node's next settle will run. nil is safe — the composers then
-	// fund a fixed op-up of headroom.
+	// it to size the group's op-up fee to the revenue-ring work the settle
+	// will run: one op-up on the node's first settle of a UTC day, more after
+	// idle days. nil is safe — the composers then fund a fixed op-up of
+	// headroom.
 	settleDay *settlement.SettleDayTracker
 
 	// oracle supplies the live ALGO/USD price returned to the proxy
@@ -376,11 +383,11 @@ type freeQuotaProber interface {
 // at startup, after the escrow client is configured; safe to skip entirely
 // (the gate simply stays off).
 //
-// The probe exists because the ARC-56 descriptor compiled into this binary is
-// always the newest contract, so the method resolves locally no matter what is
-// deployed. Without it, a node upgraded ahead of the on-chain app — or pointed
-// at an older escrow_app_id — would fail every allowance read and, because the
-// gate fails closed, return 503 for every FREE reserve. That turns a correct
+// The probe exists because the ARC-56 descriptor compiled into this binary has
+// the method, so it resolves locally no matter what is deployed. Without it, a
+// node upgraded ahead of the on-chain app — or pointed at an older
+// escrow_app_id — would fail every allowance read and, because the gate fails
+// closed, return 503 for every FREE reserve. That turns a correct
 // older contract into a total free-model outage, and the operator-facing
 // symptom (free_quota_unavailable) points at algod rather than at the real
 // cause. Fail-open on "app doesn't have it" is right: an app that can't enforce
@@ -603,9 +610,18 @@ func NewWithOptions(cfg *config.Config, log *slog.Logger, provider llm.Provider,
 		// fails closed on every free reserve against an app predating the
 		// feature — see StartFreeQuotaGate.
 		s.freeQuotaEscrow = opts.Escrow
+		// RefreshConfig read HasGrants off the deployed program at boot, so an
+		// app updated since gains grants at the node's next start.
+		if opts.Escrow.HasGrants {
+			s.grants = newGrantGate(algorandGrants(opts.Escrow), nil)
+		} else if cfg.Zs.EscrowAppID != 0 && !cfg.Zs.RelayOnly {
+			log.Info("the deployed escrow app has no spending grants; reserves naming one are refused until this node restarts on an app that has them",
+				slog.Uint64("escrow_app_id", cfg.Zs.EscrowAppID))
+		}
 	}
 	if opts.Solana != nil {
 		s.solana = newSolanaReserve(*opts.Solana, log)
+		s.grants = newGrantGate(solanaGrants(opts.Solana.RPC, s.solana.d), nil)
 		tokens, inFlight := freeShare(opts.Solana.FreeDailyTokens, opts.Solana.FreeMaxInFlight,
 			opts.Solana.FreeUncreditedShare, len(opts.Solana.FreeCreditIssuers) > 0)
 		s.freeBudget = newFreeBudget(opts.Solana.FreeDailyTokens, tokens, nil)

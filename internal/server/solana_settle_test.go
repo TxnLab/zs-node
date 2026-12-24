@@ -64,6 +64,15 @@ func (n *solanaNode) putTicket(t *testing.T, rc *requestContext, openSeq uint64)
 	n.putTicketAs(t, rc, zsescrow.Ticket{Status: zsescrow.TicketOpen, OpenSeq: openSeq, Payer: n.payer.pub()})
 }
 
+// rentPayer is who the program has pay a ticket's rent: the grant, when one
+// pays, or payer's rent pool.
+func (n *solanaNode) rentPayer(payer solana.PublicKey) solana.PublicKey {
+	if !n.grant.IsZero() {
+		return n.grant
+	}
+	return n.d.RentPool(payer)
+}
+
 // putTicketAs puts tk as rc's ticket account, its max_price, expiry and rent
 // payer the ticket's own where tk leaves them zero.
 func (n *solanaNode) putTicketAs(t *testing.T, rc *requestContext, tk zsescrow.Ticket) {
@@ -74,8 +83,8 @@ func (n *solanaNode) putTicketAs(t *testing.T, rc *requestContext, tk zsescrow.T
 	if tk.ExpiresAt == 0 {
 		tk.ExpiresAt = rc.admitted.ExpiresAt.Unix()
 	}
-	if tk.RentPayer == (solana.PublicKey{}) {
-		tk.RentPayer = n.d.RentPool(tk.Payer)
+	if tk.RentPayer.IsZero() {
+		tk.RentPayer = n.rentPayer(tk.Payer)
 	}
 	n.chain.Accounts[n.d.Ticket(n.d.Node(n.operatorID, n.nodeID), n.ticketID(t, rc))] = solanafake.TicketAccount(n.d.Program, tk)
 }

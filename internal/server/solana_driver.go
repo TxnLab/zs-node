@@ -784,6 +784,7 @@ func (s *solanaReserve) composeEnding(ctx context.Context, tk *zsescrow.Ticket, 
 		TicketID:   id,
 		RentPayer:  tk.RentPayer,
 		Payer:      tk.Payer,
+		Grant:      tk.Grant(s.d),
 	}
 	if err := s.refundFallback(ctx, &end); err != nil {
 		return nil, txSig, 0, err

@@ -48,8 +48,8 @@ github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2 h1:XFJZFWESIWlUEHHjzBuv8R
 github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2/go.mod h1:BHWO8lJzttJLqwuV8Rb1B3OG2OSzLbssZDI1FRg2eAA=
 github.com/PuerkitoBio/goquery v1.14.0 h1:kfHPaR71dOh6TD4SS4g2bjN1MTYx8nUdLzb1xcJbiTU=
 github.com/PuerkitoBio/goquery v1.14.0/go.mod h1:XUxFiysSccNd2XFo0qKyhEzGlshiP21eN+7JgWvXWQc=
-github.com/TxnLab/zerosignal/go v0.28.1-0.20261222181040-64eff34aab18 h1:Gy7F+2awoKZkg81FsLi2STMl1Ptz+/D13wazQ6RjLV4=
-github.com/TxnLab/zerosignal/go v0.28.1-0.20261222181040-64eff34aab18/go.mod h1:xe1mLkoHsh9OXEcioB10PKR3N1ytwcu3agl0xUhWlts=
+github.com/TxnLab/zerosignal/go v0.29.2-0.20261224194241-801d73c06cc4 h1:1nY+TCnRHRQi+3QgxRZBgN0h/U8OEgRYuH22zFFMGU0=
+github.com/TxnLab/zerosignal/go v0.29.2-0.20261224194241-801d73c06cc4/go.mod h1:xe1mLkoHsh9OXEcioB10PKR3N1ytwcu3agl0xUhWlts=
 github.com/algonode/go-algorand-hd-wallet v0.1.2 h1:KRJEOQMcOEgSTUDsA1o4JIIxpqzl49Zb4akZYwBWhQE=
 github.com/algonode/go-algorand-hd-wallet v0.1.2/go.mod h1:qzY39UESh0fXsWVf4QMEmo57EuzXMdL0bS8AWypiDhc=
 github.com/algorand/avm-abi v0.2.0 h1:bkjsG+BOEcxUcnGSALLosmltE0JZdg+ZisXKx0UDX2k=
