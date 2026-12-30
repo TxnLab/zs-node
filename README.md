@@ -160,8 +160,8 @@ signatures and the escrow bindings live in the
 backends, settlement and the operator CLI around it.
 
 Payers that require a TEE route only to nodes running a published release
-image, because those image digests are what their trust lists carry. A node you
-build yourself serves every other request.
+image: one their software lists, or one with a record that this repository's
+release workflow signed. A node you build yourself serves every other request.
 
 [`DEVELOPMENT.md`](./DEVELOPMENT.md) is the developer reference (HTTP surface,
 request flow, settlement, configuration internals), [`docs/`](./docs) holds the

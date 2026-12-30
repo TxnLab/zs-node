@@ -10,6 +10,10 @@ name: publish-public-docker-image
 # Only an admin can create a `v*` tag (the tag rulesets), so only an admin can
 # start this. It holds no secrets: GITHUB_TOKEN pushes the image, and the
 # allowlist job's App key lives in the `release` environment.
+#
+# THE RUN STOPS FOR AN APPROVAL, after the image is public: the release-record
+# job waits for a reviewer of the `trusted-release` environment. Until it is
+# approved, payers that don't list this release refuse nodes running it.
 
 on:
   push:
@@ -46,7 +50,24 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read # the environment's rules
+    outputs:
+      record_type: ${{ steps.record.outputs.type }}
+      record_predicate: ${{ steps.record.outputs.predicate }}
     steps:
+      # GitHub creates an environment a job names and doesn't find, with no
+      # rules, so the release-record job would sign with nobody asked. Checked
+      # here, before that job can create it.
+      - name: Release records need an approval
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          approved="$(gh api "repos/${GITHUB_REPOSITORY}/environments/trusted-release" --jq '
+            .can_admins_bypass == false and any(.protection_rules[]; .type == "required_reviewers")')" \
+            || { echo "::error::the trusted-release environment is missing: see deploy/github/README.md"; exit 1; }
+          [ "$approved" = true ] \
+            || { echo "::error::the trusted-release environment needs a required reviewer and no administrator bypass: see deploy/github/README.md"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -83,6 +104,10 @@ jobs:
           echo "GOTOOLCHAIN=$tc" >> "$GITHUB_ENV"
       - name: go test ./deploy/dstack/...
         run: go test ./deploy/dstack/...
+      # Here rather than in the job that signs it, which runs no code of ours.
+      - name: Compute what the release record says
+        id: record
+        run: go run ./cmd/release-allowlist predicate >> "$GITHUB_OUTPUT"
 
   docker:
     needs: compose-gate
@@ -212,6 +237,21 @@ jobs:
           # bit-for-bit identical.
           provenance: false
 
+      # The approval page shows neither, so the reviewer reads them here.
+      - name: Show what the release record will say
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          PREDICATE: ${{ needs.compose-gate.outputs.record_predicate }}
+        run: |
+          {
+            echo "### Approving \`trusted-release\` signs this for \`$GITHUB_REF_NAME\`"
+            echo
+            echo "- commit: \`$GITHUB_SHA\`"
+            echo "- image: \`$IMAGE@$DIGEST\`"
+            echo "- predicate: \`$PREDICATE\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # Signed build provenance for the pushed index, kept BESIDE the image rather
   # than in it, so it cannot move the digest the `provenance: false` above keeps
   # reproducible. The statement (this digest, built from this commit by this
@@ -244,6 +284,70 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ needs.docker.outputs.digest }}
           push-to-registry: false
+
+  # THE RELEASE RECORD: this image's digest and the compose skeletons it ships
+  # with, signed by this workflow. A node serves its own with its TEE evidence,
+  # and a payer whose SDK doesn't list the release trusts it on that signature
+  # (zerosignal's SPEC.md §3e "Release records").
+  #
+  # So whoever can run this job decides what payers trust. The environment's
+  # reviewers have to approve it, and the payer requires the environment's name
+  # in the signing certificate, so a copy of this job without it signs nothing a
+  # payer accepts. Renaming the environment, this file or the predicate type
+  # breaks every payer the same way.
+  #
+  # A prerelease gets none: payers refuse a record signed at one.
+  release-record:
+    needs: [compose-gate, docker]
+    if: ${{ !contains(github.ref_name, '-') }}
+    name: Sign the release record
+    runs-on: ubuntu-latest
+    environment: trusted-release
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Sign
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.docker.outputs.digest }}
+          predicate-type: ${{ needs.compose-gate.outputs.record_type }}
+          predicate: ${{ needs.compose-gate.outputs.record_predicate }}
+          push-to-registry: false
+
+  # A payer's own check on what was just signed, fetched the way a node fetches
+  # it. A record payers refuse looks like any other on GitHub, and nothing else
+  # would report it.
+  check-record:
+    needs: [docker, release-record]
+    name: Check the release record as a payer would
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+      # setup-go's manifest can trail go.dev by a patch: see ci.yml.
+      - name: Use the newest Go patch
+        run: |
+          minor="$(go env GOVERSION | cut -d. -f1-2)"
+          tc="$(curl -fsSL --max-time 30 --retry 3 --proto '=https' 'https://go.dev/dl/?mode=json' | jq -r --arg m "$minor." '[.[].version | select(startswith($m))] | first')"
+          [[ "$tc" =~ ^go1\.[0-9]+\.[0-9]+$ ]] || { echo "::error::go.dev lists no supported $minor release"; exit 1; }
+          echo "GOTOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - name: Check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.docker.outputs.digest }}
+        run: go run ./cmd/release-allowlist check -tag "$GITHUB_REF_NAME" -image "${IMAGE}@${DIGEST}"
 
   # Open the zerosignal pull request that teaches both SDKs (and through them
   # zs-proxy and the browser client) to trust this release. Runs AFTER the

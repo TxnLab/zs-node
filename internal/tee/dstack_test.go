@@ -260,7 +260,7 @@ func newTestProvider(t *testing.T, a *fakeAgent, key string, posture *inject.TEE
 	sock := startFakeAgent(t, a)
 	p := NewDstackProvider(func() string { return key }, capturedOperatorID, testAux(), 20*time.Minute, posture, "", nil)
 	p.useSocket(sock)
-	p.usePCCS("")
+	p.offline()
 	return p
 }
 
@@ -298,7 +298,7 @@ func TestDstackProvider_PublishesTheListItHashed(t *testing.T) {
 	p := NewDstackProvider(func() string { return capturedKey }, capturedOperatorID, aux,
 		20*time.Minute, nil, "", nil)
 	p.useSocket(sock)
-	p.usePCCS("")
+	p.offline()
 
 	b, err := p.Refresh(context.Background())
 	if err != nil {
@@ -348,7 +348,7 @@ func TestDstackProvider_UpstreamAttestationIsReadPerMint(t *testing.T) {
 			return live
 		})
 	p.useSocket(sock)
-	p.usePCCS("")
+	p.offline()
 
 	first, err := p.Refresh(context.Background())
 	if err != nil {
@@ -589,7 +589,7 @@ func TestDstackProvider_BootSequenceAttestsEmptyThenReal(t *testing.T) {
 	p := NewDstackProvider(func() string { return capturedKey }, capturedOperatorID, aux,
 		20*time.Minute, nil, "", nil)
 	p.useSocket(sock)
-	p.usePCCS("")
+	p.offline()
 
 	pending, err := p.Refresh(context.Background())
 	if err != nil {
@@ -795,7 +795,7 @@ func TestDstackProvider_RefreshIsSelfConsistentUnderRotation(t *testing.T) {
 	sock := startFakeAgent(t, &fakeAgent{quoteHex: quoteHex, eventLog: eventLog})
 	p := NewDstackProvider(rotating, capturedOperatorID, testAux(), 20*time.Minute, nil, "", nil)
 	p.useSocket(sock)
-	p.usePCCS("")
+	p.offline()
 
 	b, err := p.Refresh(context.Background())
 	if err != nil {
@@ -941,7 +941,7 @@ func TestDstackProvider_CheckAvailable(t *testing.T) {
 	t.Run("socket absent names the compose fix", func(t *testing.T) {
 		p := NewDstackProvider(func() string { return capturedKey }, capturedOperatorID, testAux(), time.Minute, nil, "", nil)
 		p.useSocket(filepath.Join(t.TempDir(), "nope.sock"))
-		p.usePCCS("")
+		p.offline()
 		err := p.CheckAvailable(context.Background())
 		if err == nil {
 			t.Fatal("CheckAvailable passed with no socket")

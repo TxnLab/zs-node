@@ -1590,19 +1590,25 @@ re-pull of the weights — worth knowing before assuming every upgrade needs one
   real value there would be a sha256 fixpoint); the emit command resolves the
   real digest from the registry.
 
-  **Both lists are published by CI, not by hand.** Every `v*` tag on the node
-  repository opens a pull request adding that release's skeleton digest and
-  image reference to the SDK's `attest.TrustedComposeSkeletons` /
-  `TrustedNodeImages`, which both `zs-proxy` and the browser client read. Note
-  what that does *not* remove: those are compiled-in constants, so a payer only
-  trusts a new release once they run a build carrying it — a protocol release,
-  then a `zs-proxy` release or a browser client deploy pinned to it. Fetching
-  the lists at runtime would close that lag and would reintroduce exactly the
-  trust root confidential mode exists to avoid.
+  **A payer recognizes a release in one of two ways, and you do nothing for
+  either.** The SDK that `zs-proxy` and the browser client run lists the
+  releases that existed when it was built. For a newer one, your node serves the
+  release's **signed record** with its evidence. GitHub Actions signs one for
+  each release once a maintainer approves it, and it names the image digest and
+  the compose skeletons that release ships. The payer checks the signature
+  itself, against keys its SDK pins, so your node can't make or alter a record
+  and the payer needs no update to recognize a new release.
 
-  A third list, `trusted_os_images`, is **not** on that automation and moves on
-  its own cadence — when Phala ships a guest image, not when we cut a release.
-  If you maintain these rather than merely deploy against them, the runbook for
+  The node fetches its record from GitHub and runs the payer's checks on it
+  first, so allow outbound HTTPS to `api.github.com` and to
+  `tmaproduction.blob.core.windows.net`, where GitHub stores it. Without a record the node
+  still publishes evidence, but only payers whose SDK lists your release count
+  it as attested, and the node
+  [logs a WARN](#warn-publishing-evidence-without-this-releases-signed-record).
+
+  The guest OS image has a list of its own, `trusted_os_images`, and no record.
+  It moves when Phala ships a guest image, not when we cut a release. If you
+  maintain these values rather than merely deploy against them, the runbook for
   all three is
   [`deploy/dstack/README.md`](../deploy/dstack/README.md#maintaining-the-trust-values-maintainers-not-operators).
 
@@ -1640,19 +1646,12 @@ re-pull of the weights — worth knowing before assuming every upgrade needs one
   `zs.tee.enforce_compose_skeleton: true` plus `trusted_compose_skeletons` and
   `trusted_node_images` — and `zs-proxy` ships all three populated, so a payer
   gets this without configuring anything. Enforcement is its own key rather than
-  being inferred from the lists being non-empty, so a mistyped list key refuses
-  every node loudly instead of silently checking nothing.
+  being inferred from the lists being non-empty, so an empty list refuses every
+  node instead of checking nothing.
 
-  **The residual cost is version skew.** An operator running a `zs-node` release
-  newer than a payer's list reads as unrecognized until that payer updates. A
-  proxy operator can fix that locally by adding your release to their own two
-  lists; a browser client ships the SDK's list in its bundle and has to deploy. A
-  measurement transparency log is where that list eventually lives, and is
-  designed separately.
-
-  (This bullet used to read "one allowlist entry per operator", blamed on baking
-  the config into a derived image. Both that cause — see point 1 — and the
-  per-deployment hash-paste it produced are now gone.)
+  **A payer on an SDK older than proto 9.17 reads no release records.** It
+  recognizes your release only once it updates. A proxy operator can also add
+  your release to their own two lists.
 
 #### If you configured `tee.upstream_attestation`, your bundle carries a second appraisal
 
@@ -3068,6 +3067,30 @@ document; an agent that does not is older than that.
 The sibling WARN, "published a tcb_info this build cannot decode", is a
 **zs-node bug rather than a deployment error** — dstack changed the
 shape of that field. Report it; there is nothing to fix in your config.
+
+### WARN: "publishing evidence without this release's signed record"
+
+The node is healthy and serving. It has no
+[release record](#the-stated-costs-of-rung-1) to publish, so a payer whose SDK
+doesn't already list your release doesn't count the node as attested and sends it
+no TEE-required traffic. Requests that do not require TEE still route. `err` says
+why:
+
+- **`GitHub holds no release record for this image`**: normal just after a
+  release, because a maintainer approves each record after the image is
+  published. A prerelease, or a build that is not a release, never has one.
+- **A connection error or a timeout**: allow outbound HTTPS to the host it names,
+  `api.github.com` or `tmaproduction.blob.core.windows.net`.
+- **`GitHub answered 403` or `429`**: GitHub allows 60 of these requests an hour
+  from one address. It clears by itself.
+- **A code such as `signer_mismatch`**: payers would refuse the record too.
+  Report it to the zs-node maintainers; there is nothing to fix in your config.
+
+There is nothing to restart. The node looks again by itself and publishes the
+record as soon as it has it, with a log line that says so. When GitHub didn't
+answer it tries again after a minute, then less often, up to every 10 minutes.
+Otherwise it tries every 10 minutes. The WARN repeats once an hour while the
+problem lasts, and at once when the cause changes.
 
 ### Every mint fails: "app_compose does not hash to the compose-hash this quote measured"
 
