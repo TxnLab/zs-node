@@ -391,10 +391,11 @@ Each `proto` list has a TypeScript twin in `ts/src/attest/trust-lists.ts`, gener
 from the Go file; proto CI fails while it is stale. Both SDKs read their own copy, so
 `zs-proxy` and the browser client hold the same lists.
 
-CI also opens a pull request appending the first two to the lists on every version tag;
-the third is **entirely manual**. All three lists append and never replace, so older
-releases stay routable through a rollout — which is the point, and also why a wrong
-entry is never noticed by anything going red.
+All three lists are maintained **by hand**. For the first two, `release-allowlist.yml`
+does the copying when you run it, and
+[`RELEASE.md`](../../RELEASE.md#tee-release-allowlists) says which releases need it. The
+lists append and never replace, so older releases stay routable through a rollout —
+which is the point, and also why a wrong entry is never noticed by anything going red.
 
 **Merging is not delivery.** A payer has a new list entry only once it runs an SDK
 release carrying it: a `zerosignal` release, then the pin bumps in `zs-proxy` and the
@@ -407,8 +408,8 @@ until a payer's SDK lists it, that payer refuses every node on it, silently.
 > tests, `zs-node tee compose` (`--gpu` selects; verification reads the shape off the file
 > and needs no flag), the boot self-check (`IsReleaseSkeletonDigest`, a SET — comparing a
 > GPU node against the CPU constant made it warn on every boot), and `release-allowlist`,
-> which emits and appends both. A release therefore adds **two** skeleton entries and one
-> image entry.
+> which signs both into the release record. A release therefore publishes **two** skeletons
+> and one image.
 >
 > The one asymmetry that matters: the GPU document has three `image:` lines and only the
 > **first** is lifted, so the engine's and the holder's digests are inside the skeleton.
@@ -434,8 +435,14 @@ and re-run until green. Do not write the digest into the compose file itself —
 comments are inside the hashed text, so a file stating its own skeleton digest changes
 that digest by stating it and no value converges.
 
-Cutting a `v*` tag then publishes it, in the release record and in a pull request into
-`zerosignal` (both below). To add it to the lists by hand:
+Cutting a `v*` tag then publishes it in that release's record.
+
+**Before you change a compose that operators run, check that the lists hold its digest,
+in an SDK release payers run.** A record names only its own release's skeletons, so an
+operator who keeps the old compose and takes the new image is recognized only through the
+lists. If they don't hold it, every payer refuses that node. Its log warns at boot, and
+payers report nothing. To add it, run `release-allowlist.yml` on the tag that shipped it
+([`RELEASE.md`](../../RELEASE.md#tee-release-allowlists)), or copy the values yourself:
 
 ```bash
 go run ./cmd/release-allowlist print -image ghcr.io/txnlab/zs-node@sha256:<index digest>
@@ -461,16 +468,16 @@ for a reviewer of the `trusted-release` environment, and the next job runs a pay
 own check on what was signed. A prerelease tag gets no record. See
 [`RELEASE.md`](../../RELEASE.md#tee-release-record).
 
-`release-allowlist.yml` runs on every version tag and opens a pull request into
-`zerosignal` with whichever of the two values changed, regenerating the TypeScript
-twin in the same pull request. It runs
+Nothing adds the release to the lists. `release-allowlist.yml`, run by hand on the tag,
+opens a pull request into `zerosignal` with whichever of the two values it lacks,
+regenerating the TypeScript twin in the same pull request. It runs
 `go test ./deploy/dstack/...` first, so a compose that moved without its constant
 being updated publishes nothing; it cross-checks the supplied digest against the
 registry through `zs-node tee compose --version <tag>`, which also asserts the
 manifest is a **multi-arch index** (a per-architecture digest is equally well-formed
 and is refused by every payer). It never merges — the values still arrive through a
-human review and an SDK release, which is the property confidential mode is sold on. Exercise it without cutting a tag via `workflow_dispatch`, which
-defaults to `dry_run: true`.
+human review and an SDK release, which is the property confidential mode is sold on. It
+defaults to `dry_run: true`, which opens nothing.
 
 `BASE_BRANCH` in that workflow is `main`, so the PR it opens lands on the branch
 `zerosignal`'s `main` ruleset covers and the path is a reviewed one. Check it again

@@ -119,9 +119,8 @@ Three consequences worth knowing:
 - **The token is minted per run**, scoped with `repositories:` to just
   `TxnLab/zerosignal`.
 - **It lives ~1 hour** and `actions/create-github-app-token` revokes it in a post step.
-- **Apps do not expire.** The PAT this replaced had a one-year maximum and would have
-  failed *after* the release image was already public — see "A credential failure here
-  lands mid-release" below.
+- **Apps do not expire.** The PAT this replaced had a one-year maximum — see
+  [When the credential fails](#when-the-credential-fails).
 
 Keep any other credential out of `git config --global` in `release-allowlist.yml`'s
 pull-request job: a global `url.insteadOf` would also rewrite the target repo's remote, so
@@ -132,10 +131,11 @@ the protocol module `github.com/TxnLab/zerosignal/go` is public.
 
 ### What it does
 
-[`release-allowlist.yml`](../../.github/workflows/release-allowlist.yml) publishes each
-release's two TEE trust values into the protocol repository that carries them, because
-those values live in a separate git repository with nothing executable spanning it and
-this one. It needs write access to a repo the workflow does not run in, which
+[`release-allowlist.yml`](../../.github/workflows/release-allowlist.yml), run by hand,
+publishes a release's two TEE trust values into the protocol repository that carries
+them, because those values live in a separate git repository with nothing executable
+spanning it and this one. [`RELEASE.md`](../../RELEASE.md#tee-release-allowlists) says
+which releases need it. It needs write access to a repo the workflow does not run in, which
 `GITHUB_TOKEN` cannot give at
 any permission level — `GITHUB_TOKEN` is scoped to its own repository, period.
 
@@ -236,9 +236,7 @@ and nothing in the consumer able to detect it.
 
 ### Verify — before a release depends on it
 
-The `workflow_dispatch` trigger exists for exactly this, and is why the allowlist is a
-separate workflow file rather than a job inside the tag-only release workflow. `dry_run`
-defaults to `true` on that path.
+`dry_run` defaults to `true`, so a run reports the diff and opens nothing.
 
 ```bash
 gh workflow run release-allowlist.yml --repo TxnLab/zs-node --ref <tag> \
@@ -257,8 +255,8 @@ works. Before the first such tag exists, rehearse locally with `cmd/release-allo
 against a clone of zerosignal; that covers everything here except the token itself.
 
 `workflow_dispatch` also requires this file to be on `TxnLab/zs-node`'s **default
-branch** — GitHub does not offer the trigger otherwise. The `workflow_call` path
-(tag push, via `release-docker.yml`) has no such requirement.
+branch** — GitHub does not offer the trigger otherwise. Nothing uses its `workflow_call`
+trigger; it is kept so `release-docker.yml` can run this on every tag again.
 
 The token test is the **`Mint a scoped token for TxnLab/zerosignal`** step, which runs on
 a dry run too. A personal resource owner, a missing repo in the list, and an unapproved
@@ -268,34 +266,27 @@ either a dry-run diff or `already current` — with already-trusted values, `cha
 is the expected result and is guaranteed not to open a pull request.
 
 **A dry run does not exercise the Pull requests permission** — it gates the push, and
-`gh pr create` never runs. Confirm that half on the first real release, where the failure
-mode is loud and cheap (see below).
+`gh pr create` never runs. Only `dry_run=false` on a tag whose values are not in the lists
+yet confirms that half. On a listed tag the job reports `changed=false` and opens no pull
+request, and a fabricated digest is refused by the registry cross-check: the whole point of
+the pinning is that a value labelled with a tag it was not built from can never reach a
+payer's trust list.
 
-Re-running the command above with `dry_run=false` will **not** confirm it either, and the
-reason is worth knowing rather than rediscovering: those values are already trusted, so
-the job reports `changed=false` and opens no pull request. There is deliberately
-no dispatch that both writes something and is safe to throw away — `tag` is pinned to a
-real tag, so the only way to produce a genuine diff is a tag whose values are not yet in
-the lists, i.e. an actual prerelease. Cut one rather than reaching for a fabricated digest:
-the registry cross-check refuses it, and the whole point of the pinning is that a value
-labelled with a tag it was not built from can never reach a payer's trust list.
-
-### A credential failure here lands mid-release
+### When the credential fails
 
 **App private keys do not expire**, which is one of the reasons this is an App — the PAT
 it replaced had a one-year maximum, and the failure would have arrived on the calendar's
 schedule rather than anyone's.
 
 What can still fail: a revoked key, the App uninstalled from a target repo, or a
-permission narrowed. Any of those fail the allowlist job **after the image is already
-public** — `allowlist` `needs: docker`, deliberately, because the image digest is half of
-what it publishes. Nothing is lost and nothing is half-done; the manual fallback in
-[`../../RELEASE.md`](../../RELEASE.md#tee-release-allowlists) publishes the two values by
-hand.
+permission narrowed. Any of those fail the run and touch no release: nothing is lost and
+nothing is half-done. The manual fallback in
+[`../../RELEASE.md`](../../RELEASE.md#tee-release-allowlists) publishes the two values
+without the App.
 
 Rotating a key is: generate a new one on the App's settings page, `gh secret set` it,
 then delete the old key. No workflow edit — the workflow names the secrets, never their
-values. Deleting the old key first breaks releases until the new one is stored.
+values. Deleting the old key first breaks this workflow until the new one is stored.
 
 ### Blast radius
 

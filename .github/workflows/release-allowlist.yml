@@ -1,19 +1,20 @@
 name: release-allowlist
 
-# Publishes this release's two TEE trust values into the Go SDK's
+# Publishes a release's two TEE trust values into the Go SDK's
 # attest.TrustedComposeSkeletons / TrustedNodeImages (TxnLab/zerosignal
 # go/attest/releases.go). zs-proxy reads those lists, and the TypeScript SDK the
 # browser client runs is generated from them in the same pull request.
 #
-# A merged PR reaches payers only after a protocol release and the proxy's and
-# client's pin bumps. Until then they recognize the release by the record
-# release-docker.yml signs, which a node serves; a listed release needs none.
+# RUN BY HAND, NOT BY A TAG. Payers recognize a release by the record
+# release-docker.yml signs, so most releases need no list entry. RELEASE.md "TEE
+# release allowlists" says which do. A merged PR reaches payers only after a
+# protocol release and the proxy's and client's pin bumps.
 #
 # WHY IT EXISTS. Those values live in a separate git repository with nothing
-# executable spanning it and this one. A release that is missing from it, on a
-# node that serves no record, is refused by every payer, SILENTLY — the deploy
-# succeeds, the quote verifies, and payers route elsewhere. Hand-copying the
-# values produced three distinct bugs in one afternoon.
+# executable spanning it and this one. A value that is missing from both the
+# lists and the record a node serves is refused by every payer, SILENTLY — the
+# deploy succeeds, the quote verifies, and payers route elsewhere. Hand-copying
+# the values produced three distinct bugs in one afternoon.
 #
 # IT DOES NOT CHANGE WHO A PAYER TRUSTS. The values still land through a
 # reviewed pull request and the protocol's normal release. Only the copy-paste
@@ -22,6 +23,8 @@ name: release-allowlist
 # sold on (zerosignal's SPEC.md §3e rejects a served list for exactly that reason).
 
 on:
+  # Nothing calls this. It is kept so that release-docker.yml can again, with the
+  # job written out at the end of that file.
   workflow_call:
     inputs:
       tag:
@@ -44,10 +47,10 @@ on:
         required: false
       RELEASE_ALLOWLIST_APP_PRIVATE_KEY:
         required: false
-  # The dispatch trigger is how this is exercised without cutting a tag, which
-  # is the only way to validate the token, both checkouts and the anchors
-  # before a real release depends on them. It is also why this is a separate
-  # file rather than a job inside the tag-only release workflow.
+  # A dispatch reports the diff and opens nothing unless dry_run=false, so it can
+  # also check the token, both checkouts and the anchors on a tag that already
+  # shipped. A dispatch is also why this is a separate file rather than a job
+  # inside the tag-only release workflow.
   #
   # Dispatch it ON THE TAG (`gh workflow run release-allowlist.yml --ref vX.Y.Z
   # -f tag=vX.Y.Z -f image_digest=…`). The App key is a secret of the `release`
@@ -320,8 +323,8 @@ jobs:
       #
       # An app is a separate actor. Grant bypass to Repository admin and NOT
       # to the app, and the admins keep their bypass while this job can only
-      # ever open a pull request. It also removes the PAT-expiry failure,
-      # which lands after the image is already public.
+      # ever open a pull request. An App key doesn't expire either, as a PAT
+      # does.
       #
       # Scoped to the one repository it writes, and to the two permissions
       # the job uses, so widening the App's grant later does not widen this
@@ -407,8 +410,8 @@ jobs:
           \`docker-compose.gpu.yaml.example\` as embedded in the tagged binary, by
           \`zs-node\`'s release-allowlist workflow. Both shapes run the same node
           image; they differ in whether the inference engine is a supervised child
-          process or a digest-pinned sidecar in the same measurement. A skeleton
-          digest usually does not move — an image-only entry is the normal case.
+          process or a digest-pinned sidecar in the same measurement. A value the
+          lists already hold adds no line.
 
           Merging is not delivery: zs-proxy, the browser client and other SDK
           callers read these lists only after a protocol release and their pin
@@ -437,8 +440,9 @@ jobs:
               cat >> /tmp/pr-body.md <<'EOF'
 
           Until then they recognize this release by the signed record its nodes
-          serve, so it needs no protocol release of its own. A payer that reads no
-          records refuses every node running it, silently.
+          serve, and a payer that reads no records refuses every node running it,
+          silently. If this adds a skeleton, a later release that changes the
+          compose has a record that doesn't name it: only these lists do.
           EOF
               ;;
           esac

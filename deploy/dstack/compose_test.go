@@ -17,12 +17,10 @@ import (
 // TestSkeletonDigestIsTheReleaseValue is the one place in the workspace that
 // COMPUTES the published skeleton digest rather than restating it.
 //
-// It exists because the value's failure mode is silence in both directions. An
-// edit to the compose that nobody carries into the proxy's and the client's
-// lists de-routes every node running the release, and a stale list entry
-// refuses them — in each case the deploy succeeds, the quote verifies, and
-// nothing logs. Only a payer's verifier ever notices, and it has no way to say
-// so.
+// It exists because the value's failure mode is silence. A node whose skeleton
+// is on neither the payer's list nor the record it serves is refused, and the
+// deploy succeeds, the quote verifies, and nothing logs. Only a payer's
+// verifier ever notices, and it has no way to say so.
 //
 // It also pins the two spans as SPANS, which is the property the whole design
 // rests on: an operator's image reference and their whole config are lifted out
@@ -38,10 +36,11 @@ func TestSkeletonDigestIsTheReleaseValue(t *testing.T) {
 			if got := attest.ComposeSkeletonDigest(skeleton); got != shape.ReleaseSkeletonDigest {
 				t.Errorf("skeleton digest = %s, want %s.\n\n"+
 					"The compose changed outside the two lifted spans — a comment counts. Either\n"+
-					"revert the edit, or update this constant AND the list it is mirrored into\n"+
-					"(zerosignal attest.TrustedComposeSkeletons) in the same release. Updating\n"+
-					"only one leaves every node running the release unroutable with nothing\n"+
-					"reporting it.",
+					"revert the edit, or update this constant. If operators run the old compose,\n"+
+					"first check that zerosignal's attest.TrustedComposeSkeletons holds the old\n"+
+					"value, in an SDK release payers run. No later release's record names it, so\n"+
+					"if the list doesn't either, every payer refuses the operators who take the\n"+
+					"new image and keep that compose. See RELEASE.md, \"TEE release allowlists\".",
 					got, shape.ReleaseSkeletonDigest)
 			}
 

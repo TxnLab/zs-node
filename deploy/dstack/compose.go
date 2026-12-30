@@ -58,9 +58,8 @@ var ComposeExampleGPU string
 // attest.TrustedComposeSkeletons, which zs-proxy and the Go SDK read and the
 // TypeScript SDK the browser client runs is generated from — two copies of one
 // hex string in two separate git repositories, which is a cost worth naming:
-// nothing executable spans them, so a change here that is not carried there
-// de-routes the whole fleet with every suite green. That is what
-// .github/workflows/release-allowlist.yml exists to stop being a manual step.
+// nothing executable spans them. A release's signed record carries it to payers
+// until the lists do, but only for nodes on that release (step 4).
 //
 // IT IS DELIBERATELY NOT WRITTEN INTO THE COMPOSE ITSELF. The comments are
 // inside the hashed text, so a file stating its own skeleton digest changes
@@ -77,17 +76,16 @@ var ComposeExampleGPU string
 //  2. `go test ./deploy/dstack/` — TestSkeletonDigestIsTheReleaseValue
 //     fails and prints the new digest.
 //  3. Paste it here. Re-run until green.
-//  4. Carry it to zerosignal's attest.TrustedComposeSkeletons. Cutting a v*
-//     tag does this via release-allowlist.yml; by hand it is
-//     `go run ./cmd/release-allowlist print -image <ref>`, appended above the
-//     list's `zs-node-release-list:` marker. Browsers and zs-proxy then list
-//     it after a protocol release and their pin bumps. Until then they know it
-//     from the release record, which release-docker.yml signs from this value.
+//  4. If operators run the old compose, check that zerosignal's
+//     attest.TrustedComposeSkeletons holds the old value, in an SDK release
+//     payers run. Running release-allowlist.yml on the tag that shipped it
+//     opens the pull request that adds it.
 //
-// Step 4 is the one with no failure mode of its own: a release added here and
-// not there is refused on every node that serves no record, while every test in
-// both repos stays green. See deploy/dstack/README.md, "Maintaining the trust
-// values".
+// Step 4 is the one with no failure mode of its own. release-docker.yml signs
+// the new value into the next release's record, and that record doesn't name the
+// old one. An operator who takes the new image and keeps the old compose is
+// then refused by every payer, while every test in both repos stays green. See
+// deploy/dstack/README.md, "Maintaining the trust values".
 //
 // DO NOT write this value into the compose file. The comments are inside the
 // hashed text, so a file stating its own skeleton digest changes that digest by

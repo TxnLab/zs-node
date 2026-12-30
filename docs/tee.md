@@ -1387,9 +1387,9 @@ verbatim and must therefore be pinned by digest
 (`ErrComposeUnpinnedSidecar`) — a preserved mutable tag would preserve nothing.
 So this shape's release skeleton is a **different value** from the
 single-service one, and bumping the engine is a release-level event rather than
-an operator-local edit. Both are published: a release appends **two** skeleton
-entries to the payers' trust list, so a payer needs no special
-configuration to route to either. Emit this shape with
+an operator-local edit. Both are published: each release's signed record names
+**two** skeletons, so a payer needs no special configuration to route to either.
+Emit this shape with
 `zs-node tee compose --gpu`; verify with the same command minus the flag, which
 reads the shape off the file.
 
@@ -1591,9 +1591,9 @@ re-pull of the weights — worth knowing before assuming every upgrade needs one
   real digest from the registry.
 
   **A payer recognizes a release in one of two ways, and you do nothing for
-  either.** The SDK that `zs-proxy` and the browser client run lists the
-  releases that existed when it was built. For a newer one, your node serves the
-  release's **signed record** with its evidence. GitHub Actions signs one for
+  either.** The SDK that `zs-proxy` and the browser client run has a built-in
+  list of releases. For one it doesn't list, your node serves the release's
+  **signed record** with its evidence. GitHub Actions signs one for
   each release once a maintainer approves it, and it names the image digest and
   the compose skeletons that release ships. The payer checks the signature
   itself, against keys its SDK pins, so your node can't make or alter a record
