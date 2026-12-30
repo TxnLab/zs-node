@@ -7,7 +7,7 @@ require (
 	filippo.io/age v1.4.0
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.3
 	github.com/PuerkitoBio/goquery v1.14.0
-	github.com/TxnLab/zerosignal/go v0.31.0
+	github.com/TxnLab/zerosignal/go v0.31.1-0.20261230074259-ac6dda4a4983
 	github.com/algorand/go-algorand-sdk/v2 v2.14.0
 	github.com/andybalholm/brotli v1.3.0
 	github.com/beevik/etree v1.8.1
@@ -15,6 +15,7 @@ require (
 	github.com/coder/websocket v1.8.17
 	github.com/digitorus/pkcs7 v0.0.0-20261228112323-89cf63bcfe98
 	github.com/digitorus/timestamp v0.0.0-20261228112630-e02b325e7186
+	github.com/golang/snappy v1.0.0
 	github.com/google/go-sev-guest v0.15.0
 	github.com/google/go-tdx-guest v0.3.1
 	github.com/libdns/libdns v1.1.1

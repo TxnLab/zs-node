@@ -94,6 +94,23 @@ See the
 [Docker install guide](https://docs.zerosignal.ai/operators/installation) for the
 full walkthrough (config keys, TLS, and listen overrides).
 
+Each image from v0.43.1 on carries a signed build record naming the commit and
+the workflow that built it. The records are listed under
+[Attestations](https://github.com/TxnLab/zs-node/attestations) and logged in
+Sigstore's public transparency log. To check an image, pin the workflow and the
+tag, or any workflow in the repository passes. The command exits 0 when the
+image checks out:
+
+```sh
+gh attestation verify oci://ghcr.io/txnlab/zs-node:vX.Y.Z \
+  --repo TxnLab/zs-node --deny-self-hosted-runners \
+  --signer-workflow TxnLab/zs-node/.github/workflows/release-docker.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+Write the owner as `TxnLab`: `--signer-workflow` is matched case-sensitively
+against the signing certificate, which records the organization's own spelling.
+
 ### Linux / direct download
 
 Grab the archive for your platform from the
@@ -160,8 +177,8 @@ signatures and the escrow bindings live in the
 backends, settlement and the operator CLI around it.
 
 Payers that require a TEE route only to nodes running a published release
-image, because those image digests are what their trust lists carry. A node you
-build yourself serves every other request.
+image: one their software lists, or one with a record that this repository's
+release workflow signed. A node you build yourself serves every other request.
 
 [`DEVELOPMENT.md`](./DEVELOPMENT.md) is the developer reference (HTTP surface,
 request flow, settlement, configuration internals), [`docs/`](./docs) holds the

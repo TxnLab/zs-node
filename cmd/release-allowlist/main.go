@@ -11,14 +11,17 @@
 // TrustedNodeImages (TxnLab/zerosignal), a separate git repository with
 // nothing executable spanning it and this one. zs-proxy reads those lists, and
 // the TypeScript SDK the browser client runs is generated from them. A release
-// missing from them is refused by every payer, silently: the deploy succeeds,
-// the quote verifies, and payers route elsewhere with nothing logged on the
-// operator's side. Hand-copying those values produced three distinct bugs in
-// one afternoon.
+// that is missing from them, on a node that serves no release record, is
+// refused by every payer, silently: the deploy succeeds, the quote verifies,
+// and payers route elsewhere. Hand-copying those values produced three distinct
+// bugs in one afternoon.
 //
 // It does not change who a payer trusts. The values still land through a
 // reviewed pull request and the protocol's normal release; only the copy-paste
 // step is removed.
+//
+// It also computes and checks the release record release-docker.yml signs
+// (record.go), by which a payer recognizes a release those lists don't name.
 package main
 
 import (
@@ -28,8 +31,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/TxnLab/zs-node/deploy/dstack"
+	"github.com/TxnLab/zs-node/internal/releaserecord"
 )
 
 func main() {
@@ -43,6 +48,13 @@ func main() {
 		err = runPrint(os.Args[2:])
 	case "apply":
 		err = runApply(os.Args[2:])
+	case "predicate":
+		err = runPredicate(os.Stdout)
+	case "check":
+		source := releaserecord.GitHub()
+		// Runners share addresses, so without a token the limit is often spent.
+		source.Token = os.Getenv("GH_TOKEN")
+		err = runCheck(os.Args[2:], source, dstack.ReleaseSkeletonDigests(), 10*time.Second)
 	case "-h", "--help", "help":
 		usage(os.Stdout)
 		return
@@ -60,8 +72,10 @@ func main() {
 func usage(w *os.File) {
 	fmt.Fprint(w, `Usage: release-allowlist <subcommand> [flags]
 
-  print   emit the release values as KEY=VALUE lines (for $GITHUB_OUTPUT)
-  apply   insert them into a checked-out consumer repository
+  print      emit the release values as KEY=VALUE lines (for $GITHUB_OUTPUT)
+  apply      insert them into a checked-out consumer repository
+  predicate  emit what the release record signs, as KEY=VALUE lines
+  check      fetch a release's signed record and run a payer's check on it
 `)
 }
 
@@ -178,7 +192,8 @@ type fileSpec struct {
 var targets = map[string][]fileSpec{
 	// The Go SDK in TxnLab/zerosignal. zs-proxy seeds its config from these
 	// lists and the TypeScript SDK's are generated from them, so both payers
-	// pick a release up through a protocol release and their pin bumps.
+	// list a release after a protocol release and their pin bumps. Until then
+	// they recognize it by its release record (record.go).
 	"proto": {{
 		path:       filepath.Join("go", "attest", "releases.go"),
 		quote:      `"`,

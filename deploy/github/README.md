@@ -35,6 +35,9 @@ environment whose deployment policy names the only refs allowed to use them:
 |---|---|---|---|
 | `release` | tags `v*` | `RELEASE_ALLOWLIST_CLIENT_ID`, `RELEASE_ALLOWLIST_APP_PRIVATE_KEY` | `release-allowlist.yml`: `pull-request` |
 
+A second environment, `trusted-release`, holds no secret and exists for its approval:
+[below](#the-trusted-release-environment).
+
 A fork's pull request never reaches them: its workflows run on `pull_request` with no
 secrets at all. The tag rulesets let only an admin create a `v*` tag, and
 `release-allowlist.yml` refuses a run whose ref is not the tag it publishes, so only code
@@ -55,7 +58,7 @@ gh api repos/TxnLab/zs-node/actions/organization-secrets --jq '.secrets[].name'
 **What the environment doesn't cover.** `GITHUB_TOKEN` is not a secret and no environment
 gates it, so a workflow that someone with write access pushes to any branch can still ask
 for `packages: write` and push to `ghcr.io/txnlab/zs-node`, `:latest` included. A TEE payer
-is unaffected (it trusts image digests from the protocol's lists, not tags), but an operator
+is unaffected (it trusts image digests, from the protocol's lists or a release record, not tags), but an operator
 who pulls `:latest` runs whatever was pushed last. Write access to this repository is
 therefore a publishing right; keep it to the maintainers. Fork pull requests get a
 read-only token and cannot push.
@@ -67,6 +70,33 @@ requests; approval required for every outside contributor's run (not only first-
 ones, since the `ci` label carries over to a returning contributor's later commits); the
 `main` and `v*` tag rulesets; secret scanning with push protection; and private
 vulnerability reporting, which [`SECURITY.md`](../../SECURITY.md) sends reporters to.
+
+## The `trusted-release` environment
+
+`release-docker.yml`'s *Sign the release record* job runs in it. What that job signs is
+what payers accept as a zs-node release, and the signature names this environment, so its
+rules decide who can make one:
+
+| Setting (Settings → Environments → `trusted-release`) | Value | Why |
+|---|---|---|
+| Required reviewers | the maintainers | Otherwise pushing a `v*` tag is enough to make payers trust an image. |
+| Allow administrators to bypass | off | An admin who isn't a reviewer could skip the approval. |
+| Deployment branches and tags | tags `v*` | Nothing else can ask for an approval. |
+| Prevent self-review | off with one maintainer | On, whoever pushed the tag can't approve it, so a release takes two people. |
+
+With one maintainer the approval is a second step by the same person. It stops a tag pushed
+by mistake, or by a stolen credential that can only push, from becoming a trusted release. It
+doesn't stop someone who controls the maintainer's GitHub account. Turn on *Prevent
+self-review* once there are two maintainers.
+
+**Create it before the first tag that uses it.** GitHub creates an environment that a job
+names and doesn't find, with none of these rules. The workflow's first job stops the
+release when the environment is missing or either of the first two settings is wrong. It
+doesn't check the others. Once the settings are right, re-run that job: it reads them
+again, so the release needs no new tag.
+
+The environment name is part of what payers check, so renaming it makes them refuse every
+later release.
 
 ## Why the allowlist credential is an App, and not a PAT
 

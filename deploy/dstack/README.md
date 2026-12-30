@@ -302,7 +302,10 @@ signed blindly.
 **There is nothing to configure.** `zs-proxy` ships the release lists preset —
 `trusted_compose_skeletons`, `trusted_node_images`, and
 `enforce_compose_skeleton: true` — so a payer verifies a dstack node running a
-published release out of the box. The node publishes the `app_compose` preimage
+published release out of the box. A release newer than those lists is recognized by
+its signed record, which the node serves with its evidence. The node fetches the
+record from GitHub, so allow it outbound HTTPS to `api.github.com` and
+`tmaproduction.blob.core.windows.net`. The node publishes the `app_compose` preimage
 (proto 9.6) and refuses to mint evidence where the document and the measurement
 disagree, so the verifier re-derives `compose_hash` itself and then matches the
 document's **content** against the release. To see the verdict for your own node:
@@ -362,8 +365,8 @@ document's **content** (the image digest is a published release, `allowed_envs` 
 only secrets, no operator-authored boot hook, and so on). What remains enumerable is a
 per-**release** list, not a per-deployment one.
 
-A measurement transparency log is still the eventual home for that release list; it is
-no longer load-bearing for this phase.
+A payer doesn't need an update for each release either. The node serves its release's
+signed record, and the payer checks it against the Sigstore keys its SDK pins.
 
 ## Maintaining the trust values (maintainers, not operators)
 
@@ -376,22 +379,27 @@ whole job is knowing which of the three you just moved.
 
 | Value | Moves when | Lives in |
 |---|---|---|
-| **Compose skeleton digest** | the compose template changes **outside** the two lifted spans (a comment counts) | `node` `ReleaseComposeSkeletonDigest` (computed), `proto` `attest.TrustedComposeSkeletons` |
-| **Node image reference** | every published `zs-node` release | `proto` `attest.TrustedNodeImages` |
+| **Compose skeleton digest** | the compose template changes **outside** the two lifted spans (a comment counts) | `node` `ReleaseComposeSkeletonDigest` (computed), the release record, `proto` `attest.TrustedComposeSkeletons` |
+| **Node image reference** | every published `zs-node` release | the release record, `proto` `attest.TrustedNodeImages` |
 | **dstack OS image digest** | Phala ships a guest image | `proto` `attest.TrustedDstackOSImages` |
+
+The first two reach payers in the **release record**: `release-docker.yml` signs one for
+each release once a maintainer approves it, and every node serves its own (zerosignal's
+[SPEC.md](https://github.com/TxnLab/zerosignal/blob/main/SPEC.md) §3e "Release records").
 
 Each `proto` list has a TypeScript twin in `ts/src/attest/trust-lists.ts`, generated
 from the Go file; proto CI fails while it is stale. Both SDKs read their own copy, so
 `zs-proxy` and the browser client hold the same lists.
 
-The first two are **appended by CI** on every version tag; the third is **entirely
-manual**. All three lists append and never replace, so older releases stay routable
-through a rollout — which is the point, and also why a wrong entry is never noticed
-by anything going red.
+CI also opens a pull request appending the first two to the lists on every version tag;
+the third is **entirely manual**. All three lists append and never replace, so older
+releases stay routable through a rollout — which is the point, and also why a wrong
+entry is never noticed by anything going red.
 
-**Merging is not delivery.** A payer trusts a new entry only once it runs an SDK
+**Merging is not delivery.** A payer has a new list entry only once it runs an SDK
 release carrying it: a `zerosignal` release, then the pin bumps in `zs-proxy` and the
-client. Until then every node on that release is refused, silently.
+client. That holds up nothing for a release with a record. An OS image has none, so
+until a payer's SDK lists it, that payer refuses every node on it, silently.
 
 > **All of this covers BOTH shapes, and the pairing is a table rather than a flag.**
 > `dstack.Shapes()` returns `ShapeCPU` and `ShapeGPU`, each pairing one embedded document
@@ -426,8 +434,8 @@ and re-run until green. Do not write the digest into the compose file itself —
 comments are inside the hashed text, so a file stating its own skeleton digest changes
 that digest by stating it and no value converges.
 
-Then get it into `zerosignal`. Cutting a `v*` tag does that for you
-(`release-allowlist.yml`, below). By hand:
+Cutting a `v*` tag then publishes it, in the release record and in a pull request into
+`zerosignal` (both below). To add it to the lists by hand:
 
 ```bash
 go run ./cmd/release-allowlist print -image ghcr.io/txnlab/zs-node@sha256:<index digest>
@@ -447,6 +455,11 @@ node running that release is refused with nothing logged anywhere.
 A binary-only release moves the **image digest** and leaves the skeleton alone — that
 is why the two lists are separate, and why merging them would churn every operator's
 compose on every binary release.
+
+`release-docker.yml` signs the release record after the image is pushed. The job waits
+for a reviewer of the `trusted-release` environment, and the next job runs a payer's
+own check on what was signed. A prerelease tag gets no record. See
+[`RELEASE.md`](../../RELEASE.md#tee-release-record).
 
 `release-allowlist.yml` runs on every version tag and opens a pull request into
 `zerosignal` with whichever of the two values changed, regenerating the TypeScript

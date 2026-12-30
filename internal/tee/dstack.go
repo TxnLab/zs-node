@@ -27,6 +27,7 @@ import (
 
 	dstackdeploy "github.com/TxnLab/zs-node/deploy/dstack"
 	"github.com/TxnLab/zs-node/internal/config"
+	"github.com/TxnLab/zs-node/internal/releaserecord"
 )
 
 // DstackSocket is where the dstack guest agent listens inside a CVM.
@@ -139,6 +140,10 @@ type DstackProvider struct {
 	// collateral may be nil, in which case bundles carry none and
 	// every verifier fetches its own — the pre-feature behavior.
 	collateral *collateralFetcher
+
+	// releaseRecords may be nil, in which case bundles carry no record
+	// and only a payer whose own list names this release accepts it.
+	releaseRecords *releaseRecords
 }
 
 // NewDstackProvider returns a provider that binds each minted bundle
@@ -174,6 +179,8 @@ func NewDstackProvider(boundKey func() string, operatorID uint64, aux AuxInputs,
 		http:       dstackHTTPClient(socket),
 		now:        time.Now,
 		collateral: newCollateralFetcher(pccsURL),
+
+		releaseRecords: newReleaseRecords(releaserecord.GitHub()),
 	}
 }
 
@@ -788,7 +795,7 @@ func (p *DstackProvider) mint(ctx context.Context, nonce *[32]byte) (inject.TEEE
 		}
 	}
 
-	// Checked before collateralFor, which WARNs on a failed fetch; a caller
+	// Checked before the two fetches below, which WARN on failure; a caller
 	// that hung up would otherwise produce that WARN for a bundle nobody
 	// reads. Canceled only, for the reason given at the /Info check above.
 	if cerr := ctx.Err(); errors.Is(cerr, context.Canceled) {
@@ -800,9 +807,12 @@ func (p *DstackProvider) mint(ctx context.Context, nonce *[32]byte) (inject.TEEE
 		CPUReport:  base64.StdEncoding.EncodeToString(quote),
 		EventLog:   q.EventLog,
 		AppCompose: appCompose,
-		NodePubkey: key,
-		OperatorID: p.operatorID,
-		ReportData: base64.StdEncoding.EncodeToString(binding),
+		// Outside report_data: a payer believes the release workflow's
+		// signature on it, not this node.
+		ReleaseRecord: p.releaseRecordFor(ctx, appCompose),
+		NodePubkey:    key,
+		OperatorID:    p.operatorID,
+		ReportData:    base64.StdEncoding.EncodeToString(binding),
 		// The entries HApp hashed, so a verifier can recompute the upper
 		// half. node_id is not published: the verifier resolves it from
 		// chain, so a sibling node's bundle does not verify.

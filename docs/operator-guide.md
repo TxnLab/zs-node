@@ -6389,6 +6389,8 @@ Check egress firewalls. The node needs HTTPS to:
 - algod endpoint (or your override)
 - `api.coingecko.com` (unless `oracle.endpoint` overridden)
 - Your upstream LLM URL (passthrough or Vertex AI)
+- `api.github.com` and `tmaproduction.blob.core.windows.net` (GitHub's storage), for a
+  TEE node's [release record](./tee.md#the-stated-costs-of-rung-1)
 
 `curl -v` from inside the container is the fastest diagnostic.
 

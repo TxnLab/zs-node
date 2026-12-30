@@ -76,6 +76,15 @@ type CatalogWatcher interface {
 	CatalogChanged(bundle inject.TEEEvidenceBundle) bool
 }
 
+// RecordSeeker is implemented by providers whose bundle carries the signed
+// record of the release they run (dstack-tdx).
+type RecordSeeker interface {
+	// RecordFound reports whether the provider now has the record bundle was
+	// minted without, fetching it if an attempt is due. It is asked on every
+	// poll and spaces its own attempts.
+	RecordFound(ctx context.Context, bundle inject.TEEEvidenceBundle) bool
+}
+
 const (
 	// defaultCatalogPoll is how often the refresher compares the live
 	// catalog with the signed one.
@@ -314,6 +323,10 @@ const failureRetryBase = 30 * time.Second
 // while waiting, the loop wakes every catalogPoll and re-mints if the
 // catalog differs from the signed one and the bundle is at least
 // catalogFloor old.
+//
+// The same poll re-mints once a RecordSeeker finds the release record the
+// bundle lacks. Payers whose lists don't name the release refuse the node until
+// then, and the next rotation can be 20 minutes away.
 func (r *Refresher) run(ctx context.Context) {
 	defer close(r.done)
 	_, watches := r.provider.(CatalogWatcher)
@@ -336,8 +349,9 @@ func (r *Refresher) run(ctx context.Context) {
 			timer.Stop()
 		case <-timer.C:
 			// A poll wake-up that is not yet due mints only for a
-			// catalog change or a missed rotation Trigger.
-			if polling && time.Now().Before(due) && !r.rebindNeeded() && !r.catalogRemintDue() {
+			// catalog change, a missed rotation Trigger or a release
+			// record that has turned up.
+			if polling && time.Now().Before(due) && !r.rebindNeeded() && !r.catalogRemintDue() && !r.recordRemintDue(ctx) {
 				continue
 			}
 		}
@@ -370,6 +384,20 @@ func (r *Refresher) catalogRemintDue() bool {
 		return false
 	}
 	return w.CatalogChanged(b)
+}
+
+// recordRemintDue reports whether the provider has found the release record
+// the cached bundle lacks. False while the last mint failed, for the reason
+// catalogRemintDue gives.
+func (r *Refresher) recordRemintDue(ctx context.Context) bool {
+	s, ok := r.provider.(RecordSeeker)
+	if !ok {
+		return false
+	}
+	r.mu.RLock()
+	b, has, failed := r.bundle, r.hasBundle, r.lastErr != nil
+	r.mu.RUnlock()
+	return has && !failed && s.RecordFound(ctx, b)
 }
 
 // rebindNeeded reports whether the cached bundle binds a key other

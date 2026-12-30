@@ -80,13 +80,14 @@ var ComposeExampleGPU string
 //  4. Carry it to zerosignal's attest.TrustedComposeSkeletons. Cutting a v*
 //     tag does this via release-allowlist.yml; by hand it is
 //     `go run ./cmd/release-allowlist print -image <ref>`, appended above the
-//     list's `zs-node-release-list:` marker. Browsers and zs-proxy then trust
-//     it after a protocol release and their pin bumps.
+//     list's `zs-node-release-list:` marker. Browsers and zs-proxy then list
+//     it after a protocol release and their pin bumps. Until then they know it
+//     from the release record, which release-docker.yml signs from this value.
 //
-// Step 4 is the one with no failure mode of its own: the lists append rather
-// than replace, so a release added here and not there refuses every node
-// running it while every test in both repos stays green. See
-// deploy/dstack/README.md, "Maintaining the trust values".
+// Step 4 is the one with no failure mode of its own: a release added here and
+// not there is refused on every node that serves no record, while every test in
+// both repos stays green. See deploy/dstack/README.md, "Maintaining the trust
+// values".
 //
 // DO NOT write this value into the compose file. The comments are inside the
 // hashed text, so a file stating its own skeleton digest changes that digest by

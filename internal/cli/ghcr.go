@@ -18,9 +18,10 @@ import (
 	"time"
 )
 
-// registryTimeout bounds the whole token+manifest exchange. This is the only
-// outbound call `zs-node tee compose` makes, and a hang here strands an
-// operator mid-deploy with no output; --image is the documented way past it.
+// registryTimeout bounds the whole token+manifest exchange, and the look for a
+// release record after it. `zs-node tee compose` makes no other outbound call,
+// and a hang here strands an operator mid-deploy with no output; --image is the
+// documented way past both.
 const registryTimeout = 15 * time.Second
 
 // maxManifestBytes caps the manifest read. A release index is a few hundred

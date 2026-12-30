@@ -14,12 +14,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/TxnLab/zerosignal/go/attest"
 
 	"github.com/TxnLab/zs-node/deploy/dstack"
 	"github.com/TxnLab/zs-node/internal/build"
+	"github.com/TxnLab/zs-node/internal/releaserecord"
 )
 
 // defaultComposePath is the name the deploy recipe and Phala's CLI both expect.
@@ -329,7 +331,42 @@ func resolveComposeImage(image, version string) (string, error) {
 			"  then re-run with --image %s@<that digest>",
 			err, dstack.ImageRepository, tag, dstack.ImageRepository)
 	}
-	return dstack.ImageRepository + "@" + digest, nil
+	ref := dstack.ImageRepository + "@" + digest
+	warnWithoutReleaseRecord(os.Stderr, releaserecord.GitHub(), tag, ref)
+	return ref, nil
+}
+
+// warnWithoutReleaseRecord tells an operator, before they deploy ref, that
+// payers may not recognize it yet. A release is published before a maintainer
+// approves its record, so there is a window where the image exists and the
+// record does not.
+//
+// Quiet when payers' own lists already name the image, and when GitHub can't be
+// asked: that says nothing about the release, and the node looks again itself.
+func warnWithoutReleaseRecord(w io.Writer, source releaserecord.Source, tag, ref string) {
+	if slices.Contains(attest.TrustedNodeImages(), ref) {
+		return
+	}
+	if strings.Contains(tag, "-") {
+		fmt.Fprintf(w, "WARNING: %s is a prerelease, and only a release gets a signed record.\n"+
+			"Payers whose software doesn't list it won't count a node running it as\n"+
+			"TEE-attested. Pass --version vX.Y.Z to deploy a release.\n\n", tag)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), registryTimeout)
+	defer cancel()
+	_, err := source.Fetch(ctx, ref)
+	var refused *attest.ReleaseRecordError
+	switch {
+	case errors.Is(err, releaserecord.ErrNotFound):
+		fmt.Fprintf(w, "WARNING: this release has no signed record yet:\n  %s\n"+
+			"Until it does, payers may not count a node running it as TEE-attested. A new\n"+
+			"release gets its record when a maintainer approves it; the node finds it by\n"+
+			"itself, so you can deploy now or wait and re-run this command.\n\n", ref)
+	case errors.As(err, &refused):
+		fmt.Fprintf(w, "WARNING: payers will refuse this release's signed record:\n  %v\n"+
+			"Report this to the zs-node maintainers before deploying it.\n\n", refused)
+	}
 }
 
 // verifyComposeFile reports whether an operator's edited compose still matches

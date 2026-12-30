@@ -243,12 +243,45 @@ On a macOS host, with the Developer ID setup done:
 6. **Verify.** The release is already public (`draft: false`) and `make notarize`
    has run. Confirm the release page shows your `RELEASE_NOTES.md` body + the
    expected assets, that `notarytool` reported `Accepted`, and that the Docker
-   workflow (below) succeeded.
+   workflow (below) pushed the image and is waiting for the approval in step 7.
 
-7. **Merge the TEE allowlist pull request, then release the protocol and bump
-   the proxy's and client's pins** — see below. **Do this before announcing.**
-   Until a payer's pin moves, it refuses every node running this release,
-   silently.
+7. **Approve the TEE release record** — see below. **Do this before announcing.**
+   Until then a payer whose SDK doesn't list this release counts no node running it
+   as TEE-attested. Then confirm the Docker workflow succeeded.
+
+8. **Merge the TEE allowlist pull request** — see below. It is not urgent, and it
+   needs no protocol release of its own.
+
+## TEE release record
+
+`release-docker.yml` signs a **release record** for each `vX.Y.Z` tag: the image
+index digest and the compose skeleton digests, signed through Sigstore under this
+workflow's identity. Nodes fetch it from GitHub and serve it with their TEE
+evidence, and payers check it themselves, so a payer needs no update to recognize
+a new release (zerosignal's
+[`SPEC.md`](https://github.com/TxnLab/zerosignal/blob/main/SPEC.md) §3e "Release
+records"). A prerelease tag gets none.
+
+**Approving it is what makes payers trust the image.** The *Sign the release
+record* job waits for a reviewer of the `trusted-release` environment, after the
+image is public. The run's summary shows the tag, the commit, the image digest and
+the skeletons it will sign: check that they are the release you expect. The
+environment has to exist before the tag does, and the workflow's first job refuses
+to build without it:
+[`deploy/github/README.md`](./deploy/github/README.md#the-trusted-release-environment)
+has the settings.
+
+Then confirm that *Check the release record as a payer would* passed. It fetches the
+record the way a node does. If it failed before or during the fetch (go.dev or GitHub
+was down), re-run it. If it says the record is refused, or that it names another tag or
+other skeletons, signing again gives the same record: fix the cause and cut a new tag.
+
+**An approved record can't be withdrawn.** Deleting it from GitHub stops nodes from
+fetching it, but a node that already has a copy can go on serving it. To make
+payers refuse a release, add its digest to zerosignal's `RevokedNodeImages`
+(`go/attest/release_record.go`) and `revokedNodeImages`
+(`ts/src/attest/release-record.ts`), take it off the lists if it is on them, and
+release the protocol. Only payers that update refuse it.
 
 ## TEE release allowlists
 
@@ -270,8 +303,9 @@ remove — [`SPEC.md`](https://github.com/TxnLab/zerosignal/blob/main/SPEC.md) �
 defaults and the TypeScript SDK the browser client runs all read these lists, so
 the value reaches a payer only through a **protocol release**, then a pin bump in
 each app: a **`zs-proxy` release**, and a **client** pin bump, whose merge to
-`main` deploys to Vercel and IPFS. Until a payer's pin moves, they will not route
-to this node.
+`main` deploys to Vercel and IPFS. The release record covers the time until then, so
+don't cut a protocol release for this alone. What the list adds is that a payer
+recognizes the release even from a node that couldn't fetch its record.
 
 **If the job fails**, the image is already pushed and nothing is lost — publish the
 values by hand. Get them with:

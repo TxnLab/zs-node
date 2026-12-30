@@ -7,7 +7,10 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +20,78 @@ import (
 	"github.com/TxnLab/zerosignal/go/attest"
 
 	"github.com/TxnLab/zs-node/deploy/dstack"
+	"github.com/TxnLab/zs-node/internal/releaserecord/releaserecordtest"
 )
+
+func TestWarnWithoutReleaseRecord(t *testing.T) {
+	f := releaserecordtest.Load(t)
+	listed := attest.TrustedNodeImages()[0]
+	for _, tc := range []struct {
+		name    string
+		tag     string // "" for a release
+		image   string
+		status  int64
+		records []string
+		want    string // "" for silence
+	}{
+		{name: "a record payers accept", image: f.Image, records: []string{f.Record}},
+		{name: "not approved yet", image: f.Image, want: "no signed record yet"},
+		{name: "a record payers refuse", image: f.Image, records: []string{f.Unapproved}, want: "signer_mismatch"},
+		{name: "GitHub is down", image: f.Image, status: 502},
+		{name: "a release payers already list", image: listed},
+		{name: "a prerelease", tag: "v1.2.3-rc.1", image: f.Image, want: "is a prerelease"},
+		{name: "a prerelease payers already list", tag: "v1.2.3-rc.1", image: listed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gh releaserecordtest.GitHub
+			gh.Status.Store(tc.status)
+			gh.Serve(tc.records...)
+			var out bytes.Buffer
+			warnWithoutReleaseRecord(&out, gh.Start(t, f.Policy), cmp.Or(tc.tag, "v1.2.3"), tc.image)
+			if tc.want == "" && out.Len() != 0 {
+				t.Errorf("printed:\n%s", out.String())
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Errorf("printed %q, want %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
+// The release an operator resolves by tag is the one whose record is missing
+// just after it is published, so that path must be the one that warns.
+func TestResolveComposeImage_WarnsWithoutARecord(t *testing.T) {
+	const index = `{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`
+	prev := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = prev })
+	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		// The client has no timeout of its own, so a host that never answers
+		// would hang the command.
+		if _, bounded := r.Context().Deadline(); !bounded {
+			t.Errorf("the request to %s has no deadline", r.URL.Host)
+		}
+		w := httptest.NewRecorder()
+		switch {
+		case r.URL.Host == "ghcr.io" && strings.HasPrefix(r.URL.Path, "/token"):
+			_, _ = w.WriteString(`{"token":"t"}`)
+		case r.URL.Host == "ghcr.io":
+			w.Header().Set("Content-Type", "application/vnd.oci.image.index.v1+json")
+			_, _ = w.WriteString(index)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return w.Result(), nil
+	})}
+	var ref string
+	var err error
+	out := captureStderr(t, func() { ref, err = resolveComposeImage("", "v99.0.0") })
+	if want := dstack.ImageRepository + "@" + bodyDigest(index); err != nil || ref != want {
+		t.Fatalf("got %q, %v; want %q", ref, err, want)
+	}
+	if !strings.Contains(out, "no signed record yet") {
+		t.Errorf("no warning:\n%s", out)
+	}
+}
 
 const testImageRef = dstack.ImageRepository +
 	"@sha256:e9b6c927265197ce8bcd9234d852ab2d4ad8f2166434487835260cc7a519baaf"

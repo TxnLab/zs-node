@@ -6,13 +6,14 @@ name: release-allowlist
 # browser client runs is generated from them in the same pull request.
 #
 # A merged PR reaches payers only after a protocol release and the proxy's and
-# client's pin bumps.
+# client's pin bumps. Until then they recognize the release by the record
+# release-docker.yml signs, which a node serves; a listed release needs none.
 #
 # WHY IT EXISTS. Those values live in a separate git repository with nothing
-# executable spanning it and this one. A release missing from it is refused by
-# every payer, SILENTLY — the deploy succeeds, the quote verifies, and payers
-# route elsewhere with nothing logged on the operator's side. Hand-copying them
-# produced three distinct bugs in one afternoon.
+# executable spanning it and this one. A release that is missing from it, on a
+# node that serves no record, is refused by every payer, SILENTLY — the deploy
+# succeeds, the quote verifies, and payers route elsewhere. Hand-copying the
+# values produced three distinct bugs in one afternoon.
 #
 # IT DOES NOT CHANGE WHO A PAYER TRUSTS. The values still land through a
 # reviewed pull request and the protocol's normal release. Only the copy-paste
@@ -410,8 +411,8 @@ jobs:
           digest usually does not move — an image-only entry is the normal case.
 
           Merging is not delivery: zs-proxy, the browser client and other SDK
-          callers trust this release only after a protocol release and their pin
-          bumps. Until then they refuse every node running it, silently.
+          callers read these lists only after a protocol release and their pin
+          bumps.
           EOF
 
           if [ "$REGENERATED" = true ]; then
@@ -428,7 +429,16 @@ jobs:
 
           > **This is a PRERELEASE tag.** Merging adds it to the trust list shipped to
           > every payer. There is no un-trust path short of another protocol release
-          > and pin bumps.
+          > and pin bumps. A prerelease has no signed record, so until payers have
+          > these lists they refuse every node running it, silently.
+          EOF
+              ;;
+            *)
+              cat >> /tmp/pr-body.md <<'EOF'
+
+          Until then they recognize this release by the signed record its nodes
+          serve, so it needs no protocol release of its own. A payer that reads no
+          records refuses every node running it, silently.
           EOF
               ;;
           esac
