@@ -159,16 +159,16 @@ func (d *CachedRelayDirectory) refresh(ctx context.Context) {
 }
 
 // relayHopByHop are response headers that must not be forwarded back through
-// the relay. Mirrors the proxy's hop-by-hop set; Access-Control-* is stripped
-// too because CORS is the proxy↔browser contract, set by the proxy, not the
-// target node.
+// the relay. Access-Control-* is stripped too because CORS is the
+// proxy↔browser contract, set by the proxy, not the target node. The header is
+// Trailer; the "Trailers" in RFC 2616's list of these is an erratum.
 var relayHopByHop = map[string]struct{}{
 	"Connection":          {},
 	"Keep-Alive":          {},
 	"Proxy-Authenticate":  {},
 	"Proxy-Authorization": {},
 	"Te":                  {},
-	"Trailers":            {},
+	"Trailer":             {},
 	"Transfer-Encoding":   {},
 	"Upgrade":             {},
 }

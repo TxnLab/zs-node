@@ -15,7 +15,7 @@
 # it fixes TWO inputs at once. Do not "helpfully" restore the floating
 # `golang:1.27-alpine` tag:
 #
-#  1. The compiler. The tag drifts across Go patch releases (it ships go1.27.4
+#  1. The compiler. The tag drifts across Go patch releases (it ships go1.27.5
 #     while go.mod's directive reads only 1.27.0, which any 1.27.x satisfies), and
 #     a different compiler yields a different binary from identical source.
 #  2. The CA bundle. ca-certificates.crt is copied into the final scratch image
@@ -26,10 +26,10 @@
 #
 # Refresh deliberately (`docker buildx imagetools inspect golang:1.27-alpine`),
 # as a reviewable commit — never implicitly at build time.
-# golang:1.27-alpine as of 2026-11-10 (go1.27.4, alpine 3.24.4). The digest is
+# golang:1.27-alpine as of 2026-12-30 (go1.27.5, alpine 3.25.1). The digest is
 # the multi-arch INDEX, not a per-platform manifest — $BUILDPLATFORM has to
 # resolve against it on whichever arch the runner is.
-FROM --platform=$BUILDPLATFORM golang@sha256:eb61c3873c97416fff0116553fff65d67a3549f72e11d9758849a689cdd8b523 AS builder
+FROM --platform=$BUILDPLATFORM golang@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 RUN apk --no-cache add ca-certificates git
 
 # PIN THE CA BUNDLE'S MTIME, or the image digest depends on the builder's arch.
