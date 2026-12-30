@@ -41,7 +41,7 @@ import (
 // liveTinfoilRepos are the models' config-registry projects, which the router
 // verifies their replicas against since 2026-12.
 var liveTinfoilRepos = map[string]string{
-	"deepseek-v4-1-flash": "tinfoil-inference/deepseek-v4-1-flash",
+	"deepseek-v4-1-flash": "tinfoil-inference/deepseek-v4-1-flash-1214",
 	"glm-5-3":             "tinfoil-inference/glm-5-3",
 	"gpt-oss-120b":        "tinfoil-inference/gpt-oss-120b",
 	"kimi-k3-1-pro":       "tinfoil-inference/kimi-k3-1-pro",
@@ -235,7 +235,7 @@ func checkPerPayerCache(t *testing.T, p llm.Provider) {
 // floor. Whether the gateway routes to the admitted ones is what
 // every_model_serves_conversations asks.
 var liveGatewayModels = map[string]string{
-	"deepseek-v4-1-flash": "tinfoil-inference/deepseek-v4-1-flash",
+	"deepseek-v4-1-flash": "tinfoil-inference/deepseek-v4-1-flash-1214",
 	"glm-5-3":             "tinfoil-inference/glm-5-3",
 	"gpt-oss-120b":        "tinfoil-inference/gpt-oss-120b",
 	"gemma4-31b":          "tinfoil-inference/gemma4-31b",
