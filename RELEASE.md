@@ -249,9 +249,6 @@ On a macOS host, with the Developer ID setup done:
    Until then a payer whose SDK doesn't list this release counts no node running it
    as TEE-attested. Then confirm the Docker workflow succeeded.
 
-8. **Merge the TEE allowlist pull request** — see below. It is not urgent, and it
-   needs no protocol release of its own.
-
 ## TEE release record
 
 `release-docker.yml` signs a **release record** for each `vX.Y.Z` tag: the image
@@ -285,17 +282,42 @@ release the protocol. Only payers that update refuse it.
 
 ## TEE release allowlists
 
-The tag also runs `.github/workflows/release-allowlist.yml`, which computes this
-release's **compose skeleton digest** (from the `go:embed`ed
-`deploy/dstack/docker-compose.yaml.example`) and its **image index digest** (from
-the Docker job it depends on), then opens one pull request in `TxnLab/zerosignal`:
-`go/attest/releases.go` (`TrustedComposeSkeletons` / `TrustedNodeImages`), plus
-`ts/src/attest/trust-lists.ts` regenerated from it.
+Both SDKs also carry a compiled-in list of releases. Most releases don't need to be on
+it, because payers recognize them by their record, and no tag adds to it. Add a release
+by hand when:
 
-The URL lands in the workflow's job summary. Usually only the **image** entry is
-added — the skeleton digest is invariant under the two lifted spans, so it moves
-only when the compose *text* changes. When a value is already present the job
-reports `changed=false` and opens no pull request; that is the normal outcome.
+- **A later release changes the compose, and operators still use this one's.** A record
+  names only the skeletons its own release ships, and an operator can upgrade by changing
+  the `image:` line and keeping their compose. Unless the lists hold the old skeleton,
+  every payer then refuses that node. Its log warns that the compose is not a published
+  release, and payers report nothing. The entry has to be in an SDK release payers run
+  before the later release is out.
+- **It is a prerelease payers should count as attested.** It has no record.
+- **A payer that reads no records should accept it**, such as a `zs-proxy` with
+  `trust_release_records: false`. One whose config writes out its own lists needs the
+  entry there instead.
+
+Run `.github/workflows/release-allowlist.yml` on the tag, once its image is public:
+
+```bash
+# the index digest
+docker buildx imagetools inspect ghcr.io/txnlab/zs-node:vX.Y.Z --format '{{.Manifest.Digest}}'
+
+gh workflow run release-allowlist.yml --repo TxnLab/zs-node --ref vX.Y.Z \
+  -f tag=vX.Y.Z \
+  -f image_digest=sha256:<index digest> \
+  -f dry_run=false
+```
+
+It computes the release's **compose skeleton digests** (from the two `go:embed`ed
+composes in `deploy/dstack/`), checks the **image index digest** against the registry,
+then opens one pull request in `TxnLab/zerosignal`: `go/attest/releases.go`
+(`TrustedComposeSkeletons` / `TrustedNodeImages`), plus `ts/src/attest/trust-lists.ts`
+regenerated from it. The URL lands in the workflow's job summary. When every value is
+already present the job reports `changed=false` and opens no pull request.
+
+To add every release automatically again, uncomment the job at the end of
+`release-docker.yml`.
 
 **Merging is not delivery.** These are compiled-in constants, deliberately (a
 runtime-fetched list would reintroduce the trust root confidential mode exists to
@@ -303,12 +325,9 @@ remove — [`SPEC.md`](https://github.com/TxnLab/zerosignal/blob/main/SPEC.md) �
 defaults and the TypeScript SDK the browser client runs all read these lists, so
 the value reaches a payer only through a **protocol release**, then a pin bump in
 each app: a **`zs-proxy` release**, and a **client** pin bump, whose merge to
-`main` deploys to Vercel and IPFS. The release record covers the time until then, so
-don't cut a protocol release for this alone. What the list adds is that a payer
-recognizes the release even from a node that couldn't fetch its record.
+`main` deploys to Vercel and IPFS. The release record covers the time until then.
 
-**If the job fails**, the image is already pushed and nothing is lost — publish the
-values by hand. Get them with:
+**If the job fails**, nothing is lost — copy the values yourself. Get them with:
 
 ```bash
 go run ./cmd/release-allowlist print -image ghcr.io/txnlab/zs-node@sha256:<index digest>
@@ -318,18 +337,14 @@ and add each above the `zs-node-release-list:` marker in `releases.go`. Regenera
 the TypeScript lists in the same PR, or zerosignal's CI fails:
 `cd go && go test ./attest -run TestTrustListTwinVectors -update-trust-lists`.
 
-**Run `go test ./deploy/dstack/...` before you tag.** A `compose-gate` job now runs
-it ahead of the image build, so a stale constant costs thirty seconds rather than a
-public image and a spent version number — but nothing runs it before the tag at all:
-`ci.yml` triggers on `pull_request:` only, so a push straight to a branch executes no
-tests. If it fails, the embedded compose no longer hashes to
+**Run `go test ./deploy/dstack/...` before you tag.** The tag's `compose-gate` job runs
+it ahead of the image build, so a stale constant publishes no image, but it does spend
+the version number. If it fails, the embedded compose no longer hashes to
 `ReleaseComposeSkeletonDigest`; a comment counts. Update the constant in the same
 change as whatever moved the compose.
 
-You do **not** also have to update the protocol's lists by hand when that happens —
-they carry *published* releases, and a digest that has never shipped is not there.
-The release PR inserts the new value. The test's own message is deliberately more
-cautious than that, because it cannot tell whether the moved digest was published.
+Don't add the new digest to the protocol's lists before its release is out: they carry
+*published* releases.
 
 ### Changing the compose, then re-pinning
 
@@ -345,14 +360,14 @@ That is the whole loop while the value is unpublished, which is the normal case:
 trust value, and the test is what binds the two.
 
 **The one case that is different** is editing the compose after a release has already
-shipped the old digest. The lists are append-only and hold published releases, so
-the old value must **stay** — every node still running that release matches it —
-and the next release's PR adds the new one alongside. Never replace an entry;
-removing one de-routes a fleet that is running fine.
+shipped the old digest. An operator who keeps that compose and takes the new image
+matches only the old value, so if any will, check before you tag that the lists hold it,
+in an SDK release payers run. The lists are append-only. Never replace an entry; removing
+one de-routes a fleet that is running fine.
 
-**Rehearse it locally, before anything is pushed.** This is the pre-tag check —
-it exercises the tool, both anchors, the value validation and the idempotency
-path against a real checkout of zerosignal, with no GitHub involvement:
+**Rehearse it locally, before anything is pushed.** This exercises the tool, both
+anchors, the value validation and the idempotency path against a real checkout of
+zerosignal, with no GitHub involvement:
 
 ```bash
 scratch=$(mktemp -d)
@@ -373,19 +388,10 @@ go run ./cmd/release-allowlist apply -target proto -root "$scratch/proto" \
 git -C "$scratch/proto" diff
 ```
 
-**The `workflow_dispatch` dry run needs a tag that already contains this tooling.**
-Both checkouts pin to `inputs.tag`, so the job runs *that tag's* compose and *that
-tag's* `cmd/release-allowlist` — a tag cut before this change has neither, and the
-job fails at `go run`. It also resolves the tag against GHCR, so the image must be
-published. In practice that means the first prerelease tag is the first end-to-end
-run, and `dry_run=true` is for re-rehearsing a tag that already shipped:
-
-```bash
-gh workflow run release-allowlist.yml \
-  -f tag=<a tag containing this tooling> \
-  -f image_digest=<that tag's index digest> \
-  -f dry_run=true
-```
+**The workflow needs a published tag that contains this tooling.** Both checkouts pin to
+`inputs.tag`, so the job runs *that tag's* compose and *that tag's*
+`cmd/release-allowlist`, and it resolves the tag against GHCR. With `dry_run=true`, the
+default, the command above reports the diff and opens nothing.
 
 There is deliberately no way to compute values from a branch and label them with a
 tag. That combination is what would put a digest into the payers' trust lists under
@@ -522,7 +528,7 @@ announce subcommand in OSS goreleaser, so the first live check is your next real
 | `SIGN_NO_TIMESTAMP` | `scripts/sign-macos.sh` | `1` skips the secure timestamp — **required for self-signed/ad-hoc**, must be **unset for Developer ID**. |
 | `GITHUB_TOKEN` | `make release` (goreleaser) | publishes to `txnlab/zs-node` + commits the cask/manifest to `txnlab/homebrew-tap` + `txnlab/scoop-bucket`. Needs write on all three. `export GITHUB_TOKEN=$(gh auth token)`. |
 | `DISCORD_WEBHOOK_ID` / `DISCORD_WEBHOOK_TOKEN` | `make release` (goreleaser announce) | the two halves of the #releases webhook URL `.../webhooks/<ID>/<TOKEN>`. **Both** set → the release is announced to Discord; either unset → skipped. See [Discord release announcement](#discord-release-announcement). |
-| `RELEASE_ALLOWLIST_CLIENT_ID`, `RELEASE_ALLOWLIST_APP_PRIVATE_KEY` | `release-allowlist.yml` (secrets of the `release` environment, not local) | An org-owned **GitHub App** installed on **`TxnLab/zerosignal` only**, with `Contents: read/write` + `Pull requests: read/write`. A token is minted per run, scoped to that one repo and those two permissions, and revoked at job end. It is an App and not a PAT because a PAT acts as the user who minted it, so it inherits any ruleset bypass granted to repository admins — which makes the base-branch review that gates the payer trust list exempt for the one credential it exists to contain. Deliberately separate from `GH_ENV_TOKEN`, a fine-grained PAT that only dispatches the internal deploy in `txnlab/haystack-env`. App keys do not expire, but a revoked key or an uninstalled App fails the job *after* the image is already public, and the manual fallback above applies. Provisioning, the required branch ruleset, and why it needs `Contents: write` merely to open a pull request: [`deploy/github/README.md`](./deploy/github/README.md). |
+| `RELEASE_ALLOWLIST_CLIENT_ID`, `RELEASE_ALLOWLIST_APP_PRIVATE_KEY` | `release-allowlist.yml` (secrets of the `release` environment, not local) | An org-owned **GitHub App** installed on **`TxnLab/zerosignal` only**, with `Contents: read/write` + `Pull requests: read/write`. A token is minted per run, scoped to that one repo and those two permissions, and revoked at job end. It is an App and not a PAT because a PAT acts as the user who minted it, so it inherits any ruleset bypass granted to repository admins — which makes the base-branch review that gates the payer trust list exempt for the one credential it exists to contain. Deliberately separate from `GH_ENV_TOKEN`, a fine-grained PAT that only dispatches the internal deploy in `txnlab/haystack-env`. App keys do not expire, but a revoked key or an uninstalled App fails the job, and the manual fallback above applies. Provisioning, the required branch ruleset, and why it needs `Contents: write` merely to open a pull request: [`deploy/github/README.md`](./deploy/github/README.md). |
 | `NOTARY_PROFILE` | `make notary-setup`/`notarize` | notarytool keychain profile name (default `zerosignal-notary`). |
 | `ARTIFACT` | `make notarize` | artifact to notarize (default: the darwin universal archive in `dist/`). |
 | `RELEASE_NOTES_MODEL` | `make release-notes` | model to draft the notes with (default `grok-4.7`). Must be advertised by the proxy at `RELEASE_NOTES_URL` — the tool checks before spending. |
@@ -543,7 +549,7 @@ announce subcommand in OSS goreleaser, so the first live check is your next real
 - `build/entitlements.plist` — minimal hardened-runtime entitlements (empty dict).
 - `.github/workflows/release-docker.yml` — public multi-arch GHCR image (tag-triggered).
 - `.github/workflows/release-allowlist.yml` — opens the TEE allowlist PR in
-  `zerosignal` (called by the above; also `workflow_dispatch` for a dry run).
+  `zerosignal` (run by hand; see [TEE release allowlists](#tee-release-allowlists)).
 - `cmd/release-allowlist/` — computes the skeleton digest from the embedded
   compose and does the anchored, idempotent insertion into zerosignal.
 - `deploy/dstack/compose.go` — the `go:embed` of the measured compose, the

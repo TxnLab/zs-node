@@ -300,10 +300,10 @@ func runApply(args []string) error {
 //   - A missing or duplicated sentinel is an ERROR, never a skip. `sed -i`
 //     exits 0 when its pattern matches nothing, which here would push an empty
 //     branch and open a pull request that reads as "already current".
-//   - A value already present is a no-op reported as changed=false. This is the
-//     COMMON case for the skeleton: it covers many releases, so most tags insert
-//     an image and no skeleton. The marker is still validated first — see the
-//     ordering note in the body for why that is not merely tidy.
+//   - A value already present is a no-op reported as changed=false. That is
+//     ordinary for a skeleton: it covers many releases, so adding one often
+//     inserts an image and no skeleton. The marker is still validated first — see
+//     the ordering note in the body for why that is not merely tidy.
 //   - The result is re-read and re-checked before it is written. Producing a
 //     file that does not compile is the one outcome the consumer's own CI would
 //     catch late and noisily, after a branch and a pull request already exist.

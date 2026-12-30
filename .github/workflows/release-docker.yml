@@ -8,8 +8,7 @@ name: publish-public-docker-image
 # pushes to the public registry with the release version stamped in.
 #
 # Only an admin can create a `v*` tag (the tag rulesets), so only an admin can
-# start this. It holds no secrets: GITHUB_TOKEN pushes the image, and the
-# allowlist job's App key lives in the `release` environment.
+# start this. It holds no secrets: GITHUB_TOKEN pushes the image.
 #
 # THE RUN STOPS FOR AN APPROVAL, after the image is public: the release-record
 # job waits for a reviewer of the `trusted-release` environment. Until it is
@@ -36,12 +35,10 @@ jobs:
   # THE COMPOSE GATE RUNS BEFORE ANYTHING IS PUBLISHED, and the ordering is the
   # point rather than a tidiness preference.
   #
-  # It used to live only in the `allowlist` job, which `needs: docker` — so a
-  # stale ReleaseComposeSkeletonDigest was not discovered until the image had
-  # already been built, pushed and made public, burning the tag. Nothing else
-  # catches it earlier either: ci.yml triggers on `pull_request:` only, so a
-  # push straight to a branch runs no tests at all and the tag job is the first
-  # execution of anything.
+  # In a job that `needs: docker`, a stale ReleaseComposeSkeletonDigest would not
+  # be discovered until the image had already been built, pushed and made public,
+  # burning the tag. main-image.yml runs the same test on every push to main, but
+  # nothing here waits for that run or reads its result.
   #
   # Thirty seconds here against a public image and a spent version number.
   compose-gate:
@@ -267,7 +264,7 @@ jobs:
   # Not pushed to the registry: a referrer there would sit next to the release
   # in GHCR's listing, and nothing reads it that the attestations API doesn't
   # serve. Its own job, so the job that pushes the image never holds an OIDC
-  # token, and a failure here can't stop the allowlist PR for an image that is
+  # token, and a failure here can't stop the release record for an image that is
   # already public.
   provenance:
     needs: docker
@@ -349,24 +346,24 @@ jobs:
           DIGEST: ${{ needs.docker.outputs.digest }}
         run: go run ./cmd/release-allowlist check -tag "$GITHUB_REF_NAME" -image "${IMAGE}@${DIGEST}"
 
-  # Open the zerosignal pull request that teaches both SDKs (and through them
-  # zs-proxy and the browser client) to trust this release. Runs AFTER the
-  # image exists, because the image digest is half
-  # of what it publishes. A failure here is loud and costs nothing — the image
-  # is already pushed — which is why it is not `continue-on-error`.
+  # NO JOB HERE ADDS THE RELEASE TO THE SDKs' LISTS: the record above is what
+  # payers recognize it by. release-allowlist.yml still does it by hand, and
+  # RELEASE.md "TEE release allowlists" says when that is needed. To open that
+  # pull request on every tag again, uncomment this job, which is as it last ran.
   #
   # The App credentials are named one by one rather than `secrets: inherit`, so
-  # the called workflow sees these two and nothing else. Where they are
-  # secrets of the `release` environment, the called job reads them from there
-  # and these pass nothing.
-  allowlist:
-    needs: docker
-    permissions:
-      contents: read
-    uses: ./.github/workflows/release-allowlist.yml
-    with:
-      tag: ${{ github.ref_name }}
-      image_digest: ${{ needs.docker.outputs.digest }}
-    secrets:
-      RELEASE_ALLOWLIST_CLIENT_ID: ${{ secrets.RELEASE_ALLOWLIST_CLIENT_ID }}
-      RELEASE_ALLOWLIST_APP_PRIVATE_KEY: ${{ secrets.RELEASE_ALLOWLIST_APP_PRIVATE_KEY }}
+  # the called workflow sees these two and nothing else. Where they are secrets
+  # of the `release` environment, the called job reads them from there and these
+  # pass nothing.
+  #
+  # allowlist:
+  #   needs: docker
+  #   permissions:
+  #     contents: read
+  #   uses: ./.github/workflows/release-allowlist.yml
+  #   with:
+  #     tag: ${{ github.ref_name }}
+  #     image_digest: ${{ needs.docker.outputs.digest }}
+  #   secrets:
+  #     RELEASE_ALLOWLIST_CLIENT_ID: ${{ secrets.RELEASE_ALLOWLIST_CLIENT_ID }}
+  #     RELEASE_ALLOWLIST_APP_PRIVATE_KEY: ${{ secrets.RELEASE_ALLOWLIST_APP_PRIVATE_KEY }}

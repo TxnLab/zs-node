@@ -79,9 +79,10 @@ func TestInsert_Go(t *testing.T) {
 	}
 }
 
-// TestInsert_IsIdempotent covers the COMMON case, not an edge one: a skeleton
-// digest covers many releases, so most tags insert an image and no skeleton.
-// Reporting changed=true there would open an empty pull request every release.
+// TestInsert_IsIdempotent covers an ordinary case, not an edge one: a skeleton
+// digest covers many releases, so adding one often inserts an image and no
+// skeleton. Reporting changed=true for a listed value would open an empty pull
+// request.
 func TestInsert_IsIdempotent(t *testing.T) {
 	path := write(t, goFixture)
 

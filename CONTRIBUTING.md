@@ -20,8 +20,8 @@ risk lies in running its code anywhere else, and in merging it:
 
 - a push to `main` builds and deploys TxnLab's own nodes, with the deploy
   credentials;
-- a `v*` tag publishes the release image, whose digest goes into every payer's
-  TEE trust list;
+- a `v*` tag publishes the release image, and once a maintainer approves its release
+  record, payers trust a TEE node running it;
 - `make release` builds, signs and publishes a commit from `main` on a
   maintainer's machine.
 
