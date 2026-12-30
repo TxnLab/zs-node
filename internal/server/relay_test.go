@@ -362,6 +362,36 @@ func TestRelay_HopMarkerSurvivesTargetSpoof(t *testing.T) {
 	}
 }
 
+// A Trailer header announces trailers on the target's connection, not on the
+// relay's, and the relay sends none. Forwarded, it made the relay's own HTTP/2
+// server register every name the target listed. The target sets a
+// Content-Length because net/http's client removes Trailer from a chunked
+// response itself, which would pass this test without the relay's filter.
+func TestRelay_DropsTargetTrailerHeader(t *testing.T) {
+	const body = `{"ciphertext":"c"}`
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.Header().Add("Trailer", "X-One, X-Two")
+		w.Header().Add("Trailer", "X-Three")
+		w.Header().Set(wire.ResponseKeyHeader, "wrapped-key-xyz")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer target.Close()
+
+	s := newRelayServer(t, fakeRelayDir{7: target.URL})
+	rec := relayRoundTrip(t, s, 7, "/v1/chat/completions")
+
+	if got := rec.Header().Values("Trailer"); len(got) != 0 {
+		t.Errorf("Trailer = %q, want the target's header dropped", got)
+	}
+	if got := rec.Header().Get(wire.ResponseKeyHeader); got != "wrapped-key-xyz" {
+		t.Errorf("%s = %q, want the target's value copied", wire.ResponseKeyHeader, got)
+	}
+	if rec.Code != http.StatusOK || rec.Body.String() != body {
+		t.Errorf("got %d %q, want the target's response", rec.Code, rec.Body.String())
+	}
+}
+
 // Every error path the handler owns must carry the marker too. These responses
 // all have protocol error codes of their own, so the marker is redundant for
 // attribution — but "the handler ran" has to be an unconditional invariant, or
