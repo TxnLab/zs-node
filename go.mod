@@ -12,14 +12,14 @@ require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/beevik/etree v1.8.1
 	github.com/caddyserver/certmagic v0.25.6
-	github.com/coder/websocket v1.8.15
-	github.com/digitorus/pkcs7 v0.0.0-20250730155240-ffadbf3f398c
-	github.com/digitorus/timestamp v0.0.0-20250524132541-c45532741eea
+	github.com/coder/websocket v1.8.17
+	github.com/digitorus/pkcs7 v0.0.0-20261228112323-89cf63bcfe98
+	github.com/digitorus/timestamp v0.0.0-20261228112630-e02b325e7186
 	github.com/google/go-sev-guest v0.15.0
 	github.com/google/go-tdx-guest v0.3.1
 	github.com/libdns/libdns v1.1.1
 	github.com/prometheus/client_golang v1.25.0
-	github.com/russellhaering/goxmldsig v1.6.1
+	github.com/russellhaering/goxmldsig v1.6.2
 	go.uber.org/zap v1.28.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/image v0.48.0
