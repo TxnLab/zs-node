@@ -94,6 +94,23 @@ See the
 [Docker install guide](https://docs.zerosignal.ai/operators/installation) for the
 full walkthrough (config keys, TLS, and listen overrides).
 
+Each image from v0.43.1 on carries a signed build record naming the commit and
+the workflow that built it. The records are listed under
+[Attestations](https://github.com/TxnLab/zs-node/attestations) and logged in
+Sigstore's public transparency log. To check an image, pin the workflow and the
+tag, or any workflow in the repository passes. The command exits 0 when the
+image checks out:
+
+```sh
+gh attestation verify oci://ghcr.io/txnlab/zs-node:vX.Y.Z \
+  --repo TxnLab/zs-node --deny-self-hosted-runners \
+  --signer-workflow TxnLab/zs-node/.github/workflows/release-docker.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+Write the owner as `TxnLab`: `--signer-workflow` is matched case-sensitively
+against the signing certificate, which records the organization's own spelling.
+
 ### Linux / direct download
 
 Grab the archive for your platform from the
